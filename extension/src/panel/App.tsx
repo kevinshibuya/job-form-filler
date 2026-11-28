@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react'
 import type { AboutMe, AppliedTexts, ApplyAddressPickParams, ContentMessage, EmailDraftParams, EnumField, FillReport, HostErrorKind, Resolution, SelfCheck } from '@jff/shared'
-import { AboutMeSchema, AppliedTextsSchema, CapturedPageSchema, isProfileKey, MailSendArrivedResultSchema, MailSendersResultSchema, MailSendResultSchema, MailStatusSchema, type MailSendArrivedParams, type MailSendParams, type MailSendersResult, type MailStatus, JOB_TEXT_MIN, STALE_EPOCH, toStoredText } from '@jff/shared'
+import { AboutMeSchema, AppliedTextsSchema, base64ByteLength, CapturedPageSchema, isProfileKey, MailSendArrivedResultSchema, MailSendersResultSchema, MailSendResultSchema, MailStatusSchema, type MailSendArrivedParams, type MailSendParams, type MailSendersResult, type MailStatus, JOB_TEXT_MIN, RESUME_FILE_MAX, STALE_EPOCH, toStoredText } from '@jff/shared'
 import { BANNER_BASE, BANNER_BAD, SelfCheckBanner } from './Banner'
 import { FieldRow, WaitingRow } from './FieldRow'
 import { offersGeneration } from './generationOffer'
@@ -2296,6 +2296,11 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
     try {
       const resume = await loadResume()
       if (resume === null) { setSendError(`${NOT_SENT} No Resume is stored to attach. Add one above, then click Send.`); return }
+      const resumeBytes = base64ByteLength(resume.dataBase64)
+      if (resumeBytes > RESUME_FILE_MAX) {
+        setSendError(`${NOT_SENT} The Resume is ${(resumeBytes / 1e6).toFixed(1)} MB; an email carries one of ${RESUME_FILE_MAX / 1e6} MB at most. Add a smaller file above, then click Send.`)
+        return
+      }
       const tab = await getTab(target)
       // The page this Session described is gone: its title names another posting.
       if (genOf(target) !== gen) return

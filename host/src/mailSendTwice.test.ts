@@ -9,7 +9,7 @@ import type {
 import { getSendAttempt, listApplied, openDb, saveMailAccount, setProfile } from './db/repos.js'
 import { handleRaw, type HandlerDeps } from './handlers.js'
 import { resolveModels } from './llm/models.js'
-import { createMailRequests, SEND_TIMEOUT_MS } from './mail/requests.js'
+import { CONNECT_TIMEOUT_MS, createMailRequests, sendDeadlineMs } from './mail/requests.js'
 import { createFakeMailDriver, mailError, type FakeMailDriver } from '../testing/jffFakeMail/driver.mjs'
 import { createFakeSecretStore, type FakeSecretStore } from '../testing/jffFakeMail/secretStore.mjs'
 
@@ -59,6 +59,8 @@ let driver: FakeMailDriver
 let deps: HandlerDeps
 /** Ends the handler's wait for the driver, as its deadline passing does. */
 let deadline: (() => void) | null
+/** How long the handler said it would wait. */
+let deadlineMs: number | null
 const dirs: string[] = []
 
 function depsOn(database: Database.Database): HandlerDeps {
@@ -72,7 +74,7 @@ function depsOn(database: Database.Database): HandlerDeps {
     selfCheckFn: async () => { throw new Error('not used') },
     mail: createMailRequests({
       driver, secrets, now: () => new Date(CONNECTED_AT),
-      timeout: (ms) => new Promise<void>((ok) => { if (ms === SEND_TIMEOUT_MS) deadline = ok }),
+      timeout: (ms) => new Promise<void>((ok) => { if (ms !== CONNECT_TIMEOUT_MS) { deadline = ok; deadlineMs = ms } }),
     }),
   }
 }
@@ -89,6 +91,7 @@ beforeEach(() => {
   secrets = createFakeSecretStore()
   driver = createFakeMailDriver()
   deadline = null
+  deadlineMs = null
   deps = depsOn(db)
   connected()
 })
@@ -176,6 +179,8 @@ describe('an outcome the tool cannot know', () => {
     const pending = send({}, requestId)
     await vi.waitFor(() => { expect(driver.sent).toHaveLength(1) })
     await vi.waitFor(() => { expect(deadline).not.toBeNull() })
+    // The deadline grows with the Resume: the time its upload takes on a slow uplink (issue #87).
+    expect(deadlineMs).toBe(sendDeadlineMs(PARAMS.resume.dataBase64.length))
     deadline!()
     expect(result<MailSendResult>(await pending)).toEqual({ outcome: 'unknown', attemptRequestId: requestId })
     expect(getSendAttempt(db, requestId)?.state).toBe('started')

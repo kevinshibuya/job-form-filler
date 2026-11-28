@@ -345,6 +345,12 @@ export type MailDisconnectResult = z.infer<typeof MailDisconnectResultSchema>
  *  grows a file by a third, so 10 MB crosses with room to spare. */
 export const RESUME_FILE_MAX = 10_000_000
 
+/** The byte length of the file this base64 encodes. */
+export function base64ByteLength(b64: string): number {
+  const padding = b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0
+  return Math.floor((b64.length * 3) / 4) - padding
+}
+
 /** The Resume file as `mail.send` carries it, its bytes base64-encoded. */
 export const ResumeFileSchema = z.object({
   name: z.string().trim().min(1),

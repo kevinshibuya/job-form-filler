@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { RESUME_FILE_MAX } from '@jff/shared'
 import { asMailError, type OutgoingEmail, type SignedInAccount } from './account.js'
 import { createGmailDriver } from './gmail.js'
 import type { HttpRequest, HttpResponse } from './net.js'
@@ -117,9 +118,10 @@ function bytesOf(p: Part): Buffer {
   return Buffer.from(p.body, 'utf8')
 }
 
-/** A whole message from Gmail's `raw`: its headers and its MIME parts. */
-function readMessage(raw: string): { top: Part; parts: Part[] } {
-  const text = Buffer.from(raw, 'base64url').toString('latin1')
+/** A whole message as the send upload carries it: its headers and its MIME parts. */
+function readMessage(text: string): { top: Part; parts: Part[] } {
+  // The message is 7-bit ASCII: every byte outside it is encoded.
+  expect(text).toMatch(/^[\x00-\x7f]*$/)
   // Every line ends in CRLF and none is longer than RFC 5322's 998.
   expect(text.replace(/\r\n/g, '')).not.toMatch(/[\r\n]/)
   for (const line of text.split('\r\n')) expect(line.length).toBeLessThanOrEqual(998)
@@ -134,20 +136,20 @@ function readMessage(raw: string): { top: Part; parts: Part[] } {
   return { top, parts }
 }
 
-const rawOf = (req: HttpRequest): string => (JSON.parse(req.body!) as { raw: string }).raw
+const messageOf = (req: HttpRequest): string => req.body!
 
 async function sentMessage(email: OutgoingEmail = EMAIL): Promise<{ top: Part; parts: Part[]; request: HttpRequest }> {
   const net = recorded()
   await createGmailDriver({ http: net.http }).send(ACCOUNT, email)
   const request = net.calls.find((c) => c.url === SEND_OK.request.url)!
-  return { ...readMessage(rawOf(request)), request }
+  return { ...readMessage(messageOf(request)), request }
 }
 
 /* ------------------------------------------------------------------ tests */
 
 describe('the reader in this file', () => {
   it('reads the message Gmail accepted in the research transcript', () => {
-    const { top, parts } = readMessage(rawOf(SEND_OK.request))
+    const { top, parts } = readMessage(messageOf(SEND_OK.request))
     expect(one(top, 'from')).toBe('Ada Lovelace <ada@example.com>')
     expect(parts).toHaveLength(2)
     expect(bytesOf(parts[0]!).toString('utf8')).toMatch(/^A probe message/)
@@ -155,13 +157,21 @@ describe('the reader in this file', () => {
 })
 
 describe('the Gmail driver sends', () => {
-  it('to the send endpoint, with the access token and the JSON body the transcript recorded', async () => {
+  it('to the send upload, with the access token and the message itself as the body, as the transcript recorded', async () => {
     const { request } = await sentMessage()
     expect(request.method).toBe(SEND_OK.request.method)
     expect(request.url).toBe(SEND_OK.request.url)
+    expect(request.url).toMatch(/\/upload\/gmail\/v1\/users\/me\/messages\/send\?uploadType=media$/)
     expect(request.headers).toEqual(SEND_OK.request.headers)
-    expect(Object.keys(JSON.parse(request.body!) as object)).toEqual(['raw'])
-    expect(rawOf(request)).toMatch(/^[A-Za-z0-9_-]+$/)
+    // Not wrapped in JSON and base64url a second time (issue #87).
+    expect(messageOf(request)).toMatch(/^From: /)
+  })
+
+  it('a Resume at the cap as a body of under 14 MB, not the 18 MB a second base64 makes (issue #87)', async () => {
+    const net = recorded()
+    await createGmailDriver({ http: net.http }).send(ACCOUNT, { ...EMAIL, attachment: { ...EMAIL.attachment, data: Buffer.alloc(RESUME_FILE_MAX, 0x41) } })
+    const request = net.calls.find((c) => c.url === SEND_OK.request.url)!
+    expect(Buffer.byteLength(request.body!, 'utf8')).toBeLessThan(14_000_000)
   })
 
   it("answers Gmail's message id and thread id", async () => {
@@ -220,7 +230,7 @@ describe('the Gmail driver sends', () => {
     expect(top.headers.has('cc')).toBe(false)
     expect(top.headers.has('bcc')).toBe(false)
     for (const p of parts) expect(one(p, 'content-type').toLowerCase()).not.toMatch(/html/)
-    expect(Buffer.from(rawOf((await sentMessage()).request), 'base64url').toString('latin1')).not.toMatch(/text\/html/i)
+    expect(messageOf((await sentMessage()).request)).not.toMatch(/text\/html/i)
   })
 
   it('refuses a header that would carry a line break, and calls nothing', async () => {
