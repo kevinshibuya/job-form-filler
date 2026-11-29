@@ -27,7 +27,13 @@ export const CONSENT_URL = 'https://accounts.google.com/o/oauth2/v2/auth'
 export const TOKEN_URL = 'https://oauth2.googleapis.com/token'
 export const REVOKE_URL = 'https://oauth2.googleapis.com/revoke'
 export const SEND_AS_URL = 'https://gmail.googleapis.com/gmail/v1/users/me/settings/sendAs'
-export const SEND_URL = 'https://gmail.googleapis.com/gmail/v1/users/me/messages/send'
+/**
+ * Gmail's media upload for `users.messages.send` (issue #87). The message goes
+ * as itself, `message/rfc822`, where the JSON call wraps it in base64url a
+ * second time: a 10 MB Resume makes a body of about 13.7 MB here against about
+ * 18 MB there. Google documents this endpoint for messages up to 35 MB.
+ */
+export const SEND_URL = 'https://gmail.googleapis.com/upload/gmail/v1/users/me/messages/send?uploadType=media'
 
 /** An access token is asked for again this long before Google says it expires. */
 const TOKEN_MARGIN_MS = 60_000
@@ -238,18 +244,18 @@ export function createGmailDriver(deps: GmailDriverDeps): MailAccountDriver {
       return [own, ...others]
     },
 
-    // One message, built here, through Gmail's send call (the research
+    // One message, built here, through Gmail's send upload (the research
     // transcript's request). A refusal names Gmail's own reason; the message
     // and its attachment never go in an error.
     async send(account: SignedInAccount, email: OutgoingEmail): Promise<SentEmail> {
-      const raw = Buffer.from(buildMessage(email), 'utf8').toString('base64url')
+      const message = buildMessage(email)
       const token = await accessToken(account)
       let res: { status: number; body: string }
       try {
         res = await http({
           method: 'POST', url: SEND_URL,
-          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-          body: JSON.stringify({ raw }),
+          headers: { authorization: `Bearer ${token}`, 'content-type': 'message/rfc822' },
+          body: message,
         })
       } catch (e) {
         if (e instanceof MailError) throw e

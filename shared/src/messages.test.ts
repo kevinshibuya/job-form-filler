@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { EnumFieldSchema, HostRequestSchema, HostResponseSchema, ContentMessageSchema, FillReportSchema, ResolveFirstResultSchema, ResolveMappingResultSchema, SaveItemSchema, OptionPickResultSchema, ResolutionSchema, ScanResultSchema, ApplyAddressPickResultSchema } from './messages.js'
 import { ApplyAddressCandidateSchema, ApplyAddressChoiceSchema, FoundAddressSchema, isAddressShape } from './messages.js'
-import { EMAIL_INSTRUCTION_MAX, EmailDraftResultSchema } from './messages.js'
+import { base64ByteLength, EMAIL_INSTRUCTION_MAX, EmailDraftResultSchema } from './messages.js'
 import { captureField, captureRefusal, captureResolution, CaptureSaveParamsSchema, withoutQuery } from './capture.js'
 import { JobTextReplySchema, JobTextSourceSchema } from './jobText.js'
 
@@ -583,5 +583,13 @@ describe('email.draft, language and instruction (#73)', () => {
     const gen = { handle: { frameId: 0, fid: 1, epoch: 1 }, questionRaw: 'Why Acme?', jobText: 'Acme', company: null }
     expect(HostRequestSchema.safeParse({ requestId: 'r1', method: 'generate', params: gen }).success).toBe(true)
     expect(HostRequestSchema.safeParse({ requestId: 'r1', method: 'generate', params: { ...gen, instruction: 'shorter' } }).success).toBe(false)
+  })
+})
+
+describe('base64ByteLength', () => {
+  it('is the byte length of the file the base64 encodes, padding or not', () => {
+    for (const n of [0, 1, 2, 3, 4, 5, 255, 256, 257]) {
+      expect(base64ByteLength(Buffer.alloc(n, 7).toString('base64'))).toBe(n)
+    }
   })
 })

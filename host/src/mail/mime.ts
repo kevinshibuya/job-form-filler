@@ -80,7 +80,7 @@ function mimeParam(name: string, value: string): string {
 /** A media type the attachment can carry, or the generic one. */
 const mediaType = (t: string): string => (/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(t.trim()) ? t.trim() : 'application/octet-stream')
 
-/** The message's text, ready for Gmail's `raw`. `boundary` is for tests. */
+/** The message's text, ready for Gmail's send upload. `boundary` is for tests. */
 export function buildMessage(email: OutgoingEmail, boundary: string = `jff_${randomBytes(12).toString('hex')}`): string {
   const from = address('Sender address', oneLine('Sender address', email.from.address))
   const to = address('To address', oneLine('To address', email.to))

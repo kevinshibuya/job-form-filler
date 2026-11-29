@@ -198,7 +198,11 @@ Six files under `e2e/fixtures/gmail/`, each `{ "request": { method, url, headers
 | `refresh-invalid-grant.json` | a refresh after revocation | 400 `invalid_grant` |
 | `send-as-list.json` | the "Send mail as" list | 200 |
 | `send-ok.json` | a send with `resume.pdf` attached | 200 |
-| `send-refused.json` | a send with an empty `To:` | 400 `Recipient address required` |
+| `send-refused.json` | a send with no `To:` | 400 `Recipient address required` |
+
+The two send transcripts were recorded again on 2026-11-28 (issue #87), when the Native host moved from the JSON call, `POST gmail/v1/users/me/messages/send` with `{"raw": <base64url>}`, to Gmail's media upload, `POST upload/gmail/v1/users/me/messages/send?uploadType=media` with the message itself as a `message/rfc822` body. A probe outside the repo sent to the Mail account's own address. `send-ok.json` is a send through the host's own driver with the account the host held. `send-refused.json` went to the same endpoint with a message the probe wrote by hand, with no `To:` and no attachment, since the driver refuses to build one without a `To:`. Both answers have the same shape as the JSON call's.
+
+The same run sent a 9.9 MB PDF-shaped file of random bytes as the attachment. The message was 13,548,080 bytes, and Gmail answered 200 with a message id and a thread id after 21.3 s, on an uplink of about 5 Mbit/s. Through the JSON call, the second base64 would have made it about 18 MB.
 
 The account had no "Send mail as" address but its own. The two other entries in `send-as-list.json`, the verified `ada@work.example.com` (`verificationStatus: accepted`) and the unverified `ada.unverified@example.org` (`verificationStatus: pending`), were written by hand in the shape of the `users.settings.sendAs` resource. Google left `verificationStatus` out of the real primary entry.
 

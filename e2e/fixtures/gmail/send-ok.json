@@ -1,12 +1,12 @@
 {
   "request": {
     "method": "POST",
-    "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+    "url": "https://gmail.googleapis.com/upload/gmail/v1/users/me/messages/send?uploadType=media",
     "headers": {
       "authorization": "Bearer ACCESS_TOKEN_PLACEHOLDER",
-      "content-type": "application/json"
+      "content-type": "message/rfc822"
     },
-    "body": "{\"raw\":\"RnJvbTogQWRhIExvdmVsYWNlIDxhZGFAZXhhbXBsZS5jb20-DQpUbzogYWRhQGV4YW1wbGUuY29tDQpTdWJqZWN0OiBQcm9iZTogQXBwbHkgYnkgZW1haWwgcmVzZWFyY2gNCk1JTUUtVmVyc2lvbjogMS4wDQpDb250ZW50LVR5cGU6IG11bHRpcGFydC9taXhlZDsgYm91bmRhcnk9ImJfMjk0NTMyNDJhMGVlMTQ5MCINCg0KLS1iXzI5NDUzMjQyYTBlZTE0OTANCkNvbnRlbnQtVHlwZTogdGV4dC9wbGFpbjsgY2hhcnNldD0iVVRGLTgiDQpDb250ZW50LVRyYW5zZmVyLUVuY29kaW5nOiBiYXNlNjQNCg0KUVNCd2NtOWlaU0J0WlhOellXZGxJR1p5YjIwZ2RHaGxJR3B2WWkxbWIzSnRMV1pwYkd4bGNpQnlaWE5sWVhKamFDQjBhV05yWlhRdURRcFRaVzUwSUhkcGRHZ2dZU0J6YldGc2JDQlFSRVlnWVhSMFlXTm9aV1F1RFFvPQ0KLS1iXzI5NDUzMjQyYTBlZTE0OTANCkNvbnRlbnQtVHlwZTogYXBwbGljYXRpb24vcGRmOyBuYW1lPSJyZXN1bWUucGRmIg0KQ29udGVudC1EaXNwb3NpdGlvbjogYXR0YWNobWVudDsgZmlsZW5hbWU9InJlc3VtZS5wZGYiDQpDb250ZW50LVRyYW5zZmVyLUVuY29kaW5nOiBiYXNlNjQNCg0KSlZCRVJpMHhMalFLTVNBd0lHOWlhanc4UGo1bGJtUnZZbW9LZEhKaGFXeGxjanc4UGo0S0pTVkZUMFlLDQotLWJfMjk0NTMyNDJhMGVlMTQ5MC0tDQo\"}"
+    "body": "From: Ada Lovelace <ada@example.com>\r\nTo: ada@example.com\r\nSubject: Probe: Gmail send upload (issue #87)\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"jff_ec04ea67f45df45607c61142\"\r\n\r\n--jff_ec04ea67f45df45607c61142\r\nContent-Type: text/plain; charset=\"UTF-8\"\r\nContent-Transfer-Encoding: base64\r\n\r\nQSBwcm9iZSBtZXNzYWdlIGZyb20gdGhlIGpvYi1mb3JtLWZpbGxlciBpc3N1ZSAjODcgcnVuLg0K\r\nU2VudCB0aHJvdWdoIEdtYWlsJ3Mgc2VuZCB1cGxvYWQgd2l0aCBhIFBERiBhdHRhY2hlZC4NCg==\r\n--jff_ec04ea67f45df45607c61142\r\nContent-Type: application/pdf; name=\"resume.pdf\"\r\nContent-Disposition: attachment; filename=\"resume.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjQKMSAwIG9iajw8Pj5lbmRvYmoKdHJhaWxlcjw8Pj4KJSVFT0YK\r\n--jff_ec04ea67f45df45607c61142--\r\n"
   },
   "response": {
     "status": 200,

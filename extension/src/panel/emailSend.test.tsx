@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import type { EmailDraftResult, FoundAddress, MailSendResult, MailSendersResult, MailStatus } from '@jff/shared'
+import { RESUME_FILE_MAX, type EmailDraftResult, type FoundAddress, type MailSendResult, type MailSendersResult, type MailStatus } from '@jff/shared'
 import { App } from './App'
+import { saveResume } from './resume'
 import type { Session } from './sessions'
 import { draftReply, installHeldMappingHost, SENT, status, type MailSendAnswer } from './testing/heldMapping'
 
@@ -197,6 +198,20 @@ describe('one click', () => {
     expect(sendError()!.textContent).toBe(recordFailed)
     expect(sendError()!.textContent).not.toContain('was not sent')
   }, 20_000)
+
+  it.each([
+    ['well over', RESUME_FILE_MAX + 250_000],
+    ['one byte over', RESUME_FILE_MAX + 1],
+  ])('with a Resume %s the cap sends nothing, and says so in plain words (issue #87)', async (_what, bytes) => {
+    await saveResume(new File([new Uint8Array(bytes)], 'cv.pdf', { type: 'application/pdf' }), async () => null)
+    const button = await sendShown()
+    fireEvent.click(button)
+    await waitFor(() => { expect(sendError()).not.toBeNull() })
+    expect(sendError()!.textContent).toBe(
+      'The Application email was not sent. The Resume is over 10 MB, the most an email carries. Add a smaller file above, then click Send.')
+    expect(host.mailSends).toEqual([])
+    expect(sessionRow()?.sendIssued ?? false).toBe(false)
+  }, 30_000)
 
   it('that failed leaves the Draft in place with the reason, and a second click sends', async () => {
     host.mailSend = () => ({ error: { kind: 'process', message: 'Gmail refused the Application email (400: Recipient address required). Nothing was sent.' } })
