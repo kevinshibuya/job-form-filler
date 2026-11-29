@@ -37,13 +37,27 @@ export function googleOnly(call: HttpCall): HttpCall {
   }
 }
 
-/** How long one call to Google may take. */
-const CALL_TIMEOUT_MS = 30_000
+/** How long one call to Google may take, before its body's upload time. */
+export const CALL_TIMEOUT_MS = 30_000
+
+/**
+ * The slowest uplink a Send is given time for: 1 Mbit/s, in bytes per second.
+ * A Resume near its 10 MB cap makes a message of about 13.7 MB, which takes
+ * about 110 s at this rate (issue #87).
+ */
+export const UPLOAD_FLOOR_BYTES_PER_S = 125_000
+
+/** The time a body of this many bytes takes to upload at the floor rate. */
+export const uploadAllowanceMs = (bytes: number): number => Math.ceil((bytes / UPLOAD_FLOOR_BYTES_PER_S) * 1000)
+
+/** How long a call with a body of this many bytes may take. */
+export const callTimeoutMs = (bodyBytes: number): number => CALL_TIMEOUT_MS + uploadAllowanceMs(bodyBytes)
 
 /** The real network: Node's fetch. */
 export const realHttp: HttpCall = async (req) => {
+  const timeoutMs = callTimeoutMs(req.body === undefined ? 0 : Buffer.byteLength(req.body, 'utf8'))
   const res = await fetch(req.url, {
-    method: req.method, headers: req.headers, body: req.body, redirect: 'error', signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
+    method: req.method, headers: req.headers, body: req.body, redirect: 'error', signal: AbortSignal.timeout(timeoutMs),
   })
   return { status: res.status, headers: Object.fromEntries(res.headers.entries()), body: await res.text() }
 }

@@ -1,12 +1,12 @@
 {
   "request": {
     "method": "POST",
-    "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+    "url": "https://gmail.googleapis.com/upload/gmail/v1/users/me/messages/send?uploadType=media",
     "headers": {
       "authorization": "Bearer ACCESS_TOKEN_PLACEHOLDER",
-      "content-type": "application/json"
+      "content-type": "message/rfc822"
     },
-    "body": "{\"raw\":\"RnJvbTogYWRhQGV4YW1wbGUuY29tDQpUbzogDQpTdWJqZWN0OiBQcm9iZTogQXBwbHkgYnkgZW1haWwgcmVzZWFyY2gNCk1JTUUtVmVyc2lvbjogMS4wDQpDb250ZW50LVR5cGU6IG11bHRpcGFydC9taXhlZDsgYm91bmRhcnk9ImJfNjExYWJiYjkyYmQxYTU5OCINCg0KLS1iXzYxMWFiYmI5MmJkMWE1OTgNCkNvbnRlbnQtVHlwZTogdGV4dC9wbGFpbjsgY2hhcnNldD0iVVRGLTgiDQpDb250ZW50LVRyYW5zZmVyLUVuY29kaW5nOiBiYXNlNjQNCg0KUVNCd2NtOWlaU0J0WlhOellXZGxJR1p5YjIwZ2RHaGxJR3B2WWkxbWIzSnRMV1pwYkd4bGNpQnlaWE5sWVhKamFDQjBhV05yWlhRdURRcFRaVzUwSUhkcGRHZ2dZU0J6YldGc2JDQlFSRVlnWVhSMFlXTm9aV1F1RFFvPQ0KLS1iXzYxMWFiYmI5MmJkMWE1OTgNCkNvbnRlbnQtVHlwZTogYXBwbGljYXRpb24vcGRmOyBuYW1lPSJyZXN1bWUucGRmIg0KQ29udGVudC1EaXNwb3NpdGlvbjogYXR0YWNobWVudDsgZmlsZW5hbWU9InJlc3VtZS5wZGYiDQpDb250ZW50LVRyYW5zZmVyLUVuY29kaW5nOiBiYXNlNjQNCg0KSlZCRVJpMHhMalFLTVNBd0lHOWlhanc4UGo1bGJtUnZZbW9LZEhKaGFXeGxjanc4UGo0S0pTVkZUMFlLDQotLWJfNjExYWJiYjkyYmQxYTU5OC0tDQo\"}"
+    "body": "From: ada@example.com\r\nSubject: Probe: refused upload (issue #87)\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b_7f93fed3e0a4cebb\"\r\n\r\n--b_7f93fed3e0a4cebb\r\nContent-Type: text/plain; charset=\"UTF-8\"\r\nContent-Transfer-Encoding: base64\r\n\r\nTm8gcmVjaXBpZW50Lg0K\r\n--b_7f93fed3e0a4cebb--\r\n"
   },
   "response": {
     "status": 400,

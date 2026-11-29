@@ -14,6 +14,7 @@ import {
   type StoredClient,
 } from './account.js'
 import { secretAccount, type SecretStore } from './secretStore.js'
+import { uploadAllowanceMs } from './net.js'
 
 /**
  * How long `mail.connect.finish` waits for the sign-in to come back: long
@@ -29,6 +30,21 @@ export const CONNECT_TIMEOUT_MS = 5 * 60_000
  * goes on; an answer that comes later is still recorded.
  */
 export const SEND_TIMEOUT_MS = 2 * 60_000
+
+/**
+ * An upper bound on the bytes one Send uploads: the Resume's base64 as it is,
+ * and the subject and body twice over, since the message carries them in
+ * base64 lines (about 1.37 times their length) and encoded words.
+ */
+export const sendUploadBytes = (p: Pick<MailSendParams, 'subject' | 'body' | 'resume'>): number =>
+  p.resume.dataBase64.length + 2 * Buffer.byteLength(p.subject + p.body, 'utf8')
+
+/**
+ * The deadline for one Send: `SEND_TIMEOUT_MS`, plus the time `uploadBytes`
+ * take to upload at the slowest uplink a Send is given time for (issue #87).
+ * Its slack over the driver's own call deadline covers a token refresh.
+ */
+export const sendDeadlineMs = (uploadBytes: number): number => SEND_TIMEOUT_MS + uploadAllowanceMs(uploadBytes)
 
 export interface MailRequestDeps {
   driver: MailAccountDriver
@@ -316,10 +332,11 @@ export function createMailRequests(deps: MailRequestDeps): MailRequests {
       )
       // An answer that lands after the deadline has nobody to throw to.
       delivery.catch(() => {})
+      const deadline = sendDeadlineMs(sendUploadBytes(p))
       return Promise.race([
         delivery,
-        timeout(SEND_TIMEOUT_MS).then(() => {
-          log('warn', 'send outcome unknown', { requestId, message: `no answer from the driver within ${SEND_TIMEOUT_MS / 1000}s` })
+        timeout(deadline).then(() => {
+          log('warn', 'send outcome unknown', { requestId, message: `no answer from the driver within ${Math.round(deadline / 1000)}s` })
           return unknown(requestId)
         }),
       ])
