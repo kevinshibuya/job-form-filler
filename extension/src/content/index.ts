@@ -24,12 +24,19 @@ export function probeFrame(): { controlCount: number; url: string } {
 }
 
 /**
- * #49: whether this document kept a Resume this page script uploaded. It lives
- * as long as the document: a re-injection runs this file again, but only the
- * first run's listener answers, so its copy is the one read. A reload makes a
- * new document and a new first run.
+ * #49: where this document kept a Resume this page script uploaded, as the
+ * frame's origin and path at that moment. It lives as long as the document: a
+ * re-injection runs this file again, but only the first run's listener
+ * answers, so its copy is the one read. A reload makes a new document and a
+ * new first run.
+ *
+ * #59: a Scan reports the upload only while the frame is still at that
+ * address. On Ashby, Back and Forward move between postings, forms included,
+ * without a new document; a Resume put on one posting's form must not count
+ * for another's. The query and the hash do not name another form.
  */
-let resumeUploaded = false
+let resumeUploadedAt: string | null = null
+const frameAddress = (): string => `${location.origin}${location.pathname}`
 
 async function handle(raw: unknown): Promise<unknown> {
   const parsed = ContentMessageSchema.safeParse(raw)
@@ -54,7 +61,7 @@ async function handle(raw: unknown): Promise<unknown> {
     // to tell which frame produced it.
     const scan = ScanResultSchema.safeParse({
       epoch: msg.epoch, fields, unreachableWidgets, activeCaptcha: hasActiveCaptcha(document), attachedUploads,
-      resumeUploaded,
+      resumeUploaded: resumeUploadedAt !== null && resumeUploadedAt === frameAddress(),
       // Spec #66: the page's addresses, read in the same pass, from the DOM alone.
       addresses: collectAddresses(document),
     })
@@ -77,7 +84,7 @@ async function handle(raw: unknown): Promise<unknown> {
     // Waits for a young page, attaches, settles, and checks the page kept it.
     const out = await fillResume(document, msg.handle.fid, file)
     // A file the page refused is not remembered: the next Scan tries again.
-    if (out.ok) resumeUploaded = true
+    if (out.ok) resumeUploadedAt = frameAddress()
     return out.ok ? { ok: true } : { ok: false, error: out.reason }
   }
 

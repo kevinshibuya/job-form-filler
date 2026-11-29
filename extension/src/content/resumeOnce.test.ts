@@ -94,7 +94,10 @@ beforeEach(async () => {
   await inject(true)
 })
 
+const START = location.href
+
 afterEach(() => {
+  history.replaceState(null, '', START)
   document.body.innerHTML = ''
   delete (window as { __jffLoaded?: boolean }).__jffLoaded
 })
@@ -125,6 +128,29 @@ describe('the page script remembers the Resume it uploaded', () => {
     const first = await scan(1)
     expect(await uploadResume(1, resumeFid(first))).toEqual({ ok: false, error: 'file-not-kept' })
     expect((await scan(2)).resumeUploaded).toBeFalsy()
+  }, 15_000)
+
+  it('an in-page move to another address forgets it, and a move back remembers it (#59)', async () => {
+    history.replaceState(null, '', '/ashby/posting-b/application')
+    mountUploader(true)
+    const first = await scan(1)
+    expect(await uploadResume(1, resumeFid(first))).toEqual({ ok: true })
+    // Back to another posting's form, in the same document: its form took no Resume.
+    history.pushState(null, '', '/ashby/posting-a/application')
+    mountUploader(true)
+    expect((await scan(2)).resumeUploaded).toBe(false)
+    // Forward again: this is the form that kept it.
+    history.pushState(null, '', '/ashby/posting-b/application')
+    expect((await scan(3)).resumeUploaded).toBe(true)
+  }, 15_000)
+
+  it('a change of query or hash alone is the same form', async () => {
+    history.replaceState(null, '', '/ashby/posting-b/application')
+    mountUploader(true)
+    const first = await scan(1)
+    expect(await uploadResume(1, resumeFid(first))).toEqual({ ok: true })
+    history.pushState(null, '', '/ashby/posting-b/application?step=2#resume')
+    expect((await scan(2)).resumeUploaded).toBe(true)
   }, 15_000)
 
   it('a reload forgets it: the new document\'s first Scan reply does not say so', async () => {
