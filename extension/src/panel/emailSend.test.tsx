@@ -199,13 +199,16 @@ describe('one click', () => {
     expect(sendError()!.textContent).not.toContain('was not sent')
   }, 20_000)
 
-  it('with a Resume over the cap sends nothing, and says so in plain words (issue #87)', async () => {
-    await saveResume(new File([new Uint8Array(RESUME_FILE_MAX + 250_000)], 'cv.pdf', { type: 'application/pdf' }), async () => null)
+  it.each([
+    ['well over', RESUME_FILE_MAX + 250_000],
+    ['one byte over', RESUME_FILE_MAX + 1],
+  ])('with a Resume %s the cap sends nothing, and says so in plain words (issue #87)', async (_what, bytes) => {
+    await saveResume(new File([new Uint8Array(bytes)], 'cv.pdf', { type: 'application/pdf' }), async () => null)
     const button = await sendShown()
     fireEvent.click(button)
     await waitFor(() => { expect(sendError()).not.toBeNull() })
     expect(sendError()!.textContent).toBe(
-      'The Application email was not sent. The Resume is 10.3 MB; an email carries one of 10 MB at most. Add a smaller file above, then click Send.')
+      'The Application email was not sent. The Resume is over 10 MB, the most an email carries. Add a smaller file above, then click Send.')
     expect(host.mailSends).toEqual([])
     expect(sessionRow()?.sendIssued ?? false).toBe(false)
   }, 30_000)

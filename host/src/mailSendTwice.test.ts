@@ -9,7 +9,7 @@ import type {
 import { getSendAttempt, listApplied, openDb, saveMailAccount, setProfile } from './db/repos.js'
 import { handleRaw, type HandlerDeps } from './handlers.js'
 import { resolveModels } from './llm/models.js'
-import { CONNECT_TIMEOUT_MS, createMailRequests, sendDeadlineMs } from './mail/requests.js'
+import { CONNECT_TIMEOUT_MS, createMailRequests, sendDeadlineMs, sendUploadBytes } from './mail/requests.js'
 import { createFakeMailDriver, mailError, type FakeMailDriver } from '../testing/jffFakeMail/driver.mjs'
 import { createFakeSecretStore, type FakeSecretStore } from '../testing/jffFakeMail/secretStore.mjs'
 
@@ -180,7 +180,7 @@ describe('an outcome the tool cannot know', () => {
     await vi.waitFor(() => { expect(driver.sent).toHaveLength(1) })
     await vi.waitFor(() => { expect(deadline).not.toBeNull() })
     // The deadline grows with the Resume: the time its upload takes on a slow uplink (issue #87).
-    expect(deadlineMs).toBe(sendDeadlineMs(PARAMS.resume.dataBase64.length))
+    expect(deadlineMs).toBe(sendDeadlineMs(sendUploadBytes(PARAMS)))
     deadline!()
     expect(result<MailSendResult>(await pending)).toEqual({ outcome: 'unknown', attemptRequestId: requestId })
     expect(getSendAttempt(db, requestId)?.state).toBe('started')

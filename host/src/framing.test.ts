@@ -75,6 +75,19 @@ describe('FrameReader', () => {
     expect(out[1]).toEqual({ after: true })
   })
 
+  it('reads a zero-length frame as an error entry, wherever it falls, and keeps the frames around it', () => {
+    const empty = Buffer.alloc(4)
+    const parseError = expect.objectContaining({ __parseError: true })
+    // At the end of the buffer, after a frame parsed in the same push.
+    expect(new FrameReader().push(Buffer.concat([encodeMessage({ a: 1 }), empty]))).toEqual([{ a: 1 }, parseError])
+    // Its header split across two pushes.
+    const split = new FrameReader()
+    expect(split.push(empty.subarray(0, 2))).toEqual([])
+    expect(split.push(empty.subarray(2))).toEqual([parseError])
+    // Followed by a frame in the same chunk.
+    expect(new FrameReader().push(Buffer.concat([empty, encodeMessage({ b: 2 })]))).toEqual([parseError, { b: 2 }])
+  })
+
   it('surfaces malformed JSON as an error entry rather than throwing', () => {
     const r = new FrameReader()
     const body = Buffer.from('{not json', 'utf8')

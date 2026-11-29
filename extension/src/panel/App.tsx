@@ -2298,7 +2298,7 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
       if (resume === null) { setSendError(`${NOT_SENT} No Resume is stored to attach. Add one above, then click Send.`); return }
       const resumeBytes = base64ByteLength(resume.dataBase64)
       if (resumeBytes > RESUME_FILE_MAX) {
-        setSendError(`${NOT_SENT} The Resume is ${(resumeBytes / 1e6).toFixed(1)} MB; an email carries one of ${RESUME_FILE_MAX / 1e6} MB at most. Add a smaller file above, then click Send.`)
+        setSendError(`${NOT_SENT} The Resume is over ${RESUME_FILE_MAX / 1e6} MB, the most an email carries. Add a smaller file above, then click Send.`)
         return
       }
       const tab = await getTab(target)

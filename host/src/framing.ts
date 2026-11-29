@@ -60,6 +60,8 @@ export class FrameReader {
 
   /** The first `n` buffered bytes, removed from the buffer; `n` <= `size`. */
   private take(n: number): Buffer {
+    // A zero-length frame can end the buffer: there is no chunk left to read.
+    if (n === 0) return Buffer.alloc(0)
     const first = this.chunks[0]!
     if (first.byteLength >= n) {
       // Most often: the bytes sit in one chunk, and a view of it is enough.

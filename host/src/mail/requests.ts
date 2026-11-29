@@ -32,12 +32,19 @@ export const CONNECT_TIMEOUT_MS = 5 * 60_000
 export const SEND_TIMEOUT_MS = 2 * 60_000
 
 /**
- * The deadline for one Send: `SEND_TIMEOUT_MS`, plus the time the message
- * takes to upload at the slowest uplink a Send is given time for (issue #87).
- * The Resume's base64 is nearly the whole message; the deadline's slack over
- * the driver's own call deadline covers the rest.
+ * An upper bound on the bytes one Send uploads: the Resume's base64 as it is,
+ * and the subject and body twice over, since the message carries them in
+ * base64 lines (about 1.37 times their length) and encoded words.
  */
-export const sendDeadlineMs = (resumeBase64Length: number): number => SEND_TIMEOUT_MS + uploadAllowanceMs(resumeBase64Length)
+export const sendUploadBytes = (p: Pick<MailSendParams, 'subject' | 'body' | 'resume'>): number =>
+  p.resume.dataBase64.length + 2 * Buffer.byteLength(p.subject + p.body, 'utf8')
+
+/**
+ * The deadline for one Send: `SEND_TIMEOUT_MS`, plus the time `uploadBytes`
+ * take to upload at the slowest uplink a Send is given time for (issue #87).
+ * Its slack over the driver's own call deadline covers a token refresh.
+ */
+export const sendDeadlineMs = (uploadBytes: number): number => SEND_TIMEOUT_MS + uploadAllowanceMs(uploadBytes)
 
 export interface MailRequestDeps {
   driver: MailAccountDriver
@@ -325,7 +332,7 @@ export function createMailRequests(deps: MailRequestDeps): MailRequests {
       )
       // An answer that lands after the deadline has nobody to throw to.
       delivery.catch(() => {})
-      const deadline = sendDeadlineMs(p.resume.dataBase64.length)
+      const deadline = sendDeadlineMs(sendUploadBytes(p))
       return Promise.race([
         delivery,
         timeout(deadline).then(() => {
