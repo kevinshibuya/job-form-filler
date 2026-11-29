@@ -30,13 +30,17 @@ export function probeFrame(): { controlCount: number; url: string } {
  * answers, so its copy is the one read. A reload makes a new document and a
  * new first run.
  *
- * #59: a Scan reports the upload only while the frame is still at that
- * address. On Ashby, Back and Forward move between postings, forms included,
- * without a new document; a Resume put on one posting's form must not count
- * for another's. The query and the hash do not name another form.
+ * #59: the upload is forgotten once the frame is seen at another address, by
+ * a Scan or by Back and Forward. On Ashby, Back and Forward move between
+ * postings, forms included, without a new document, and the form is built
+ * again each time: coming back to the same posting's form finds it empty. The
+ * query and the hash do not name another form.
  */
 let resumeUploadedAt: string | null = null
 const frameAddress = (): string => `${location.origin}${location.pathname}`
+function forgetResumeIfMoved(): void {
+  if (resumeUploadedAt !== null && resumeUploadedAt !== frameAddress()) resumeUploadedAt = null
+}
 
 async function handle(raw: unknown): Promise<unknown> {
   const parsed = ContentMessageSchema.safeParse(raw)
@@ -61,7 +65,7 @@ async function handle(raw: unknown): Promise<unknown> {
     // to tell which frame produced it.
     const scan = ScanResultSchema.safeParse({
       epoch: msg.epoch, fields, unreachableWidgets, activeCaptcha: hasActiveCaptcha(document), attachedUploads,
-      resumeUploaded: resumeUploadedAt !== null && resumeUploadedAt === frameAddress(),
+      resumeUploaded: (forgetResumeIfMoved(), resumeUploadedAt !== null),
       // Spec #66: the page's addresses, read in the same pass, from the DOM alone.
       addresses: collectAddresses(document),
     })
@@ -81,10 +85,11 @@ async function handle(raw: unknown): Promise<unknown> {
   if (msg.type === 'JFF_FILL_RESUME') {
     const bytes = Uint8Array.from(atob(msg.dataBase64), (c) => c.charCodeAt(0))
     const file = new File([bytes], msg.fileName, { type: msg.mimeType })
+    const at = frameAddress()
     // Waits for a young page, attaches, settles, and checks the page kept it.
     const out = await fillResume(document, msg.handle.fid, file)
     // A file the page refused is not remembered: the next Scan tries again.
-    if (out.ok) resumeUploadedAt = frameAddress()
+    if (out.ok) resumeUploadedAt = at
     return out.ok ? { ok: true } : { ok: false, error: out.reason }
   }
 
@@ -149,4 +154,6 @@ if (!window.__jffLoaded) {
     handle(raw).then(sendResponse).catch((e: unknown) => sendResponse({ ok: false, error: String(e) }))
     return true // keep the message channel open for the async reply
   })
+  // #59: Back and Forward within the document can bring up another form.
+  addEventListener('popstate', forgetResumeIfMoved)
 }

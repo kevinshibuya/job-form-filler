@@ -130,18 +130,34 @@ describe('the page script remembers the Resume it uploaded', () => {
     expect((await scan(2)).resumeUploaded).toBeFalsy()
   }, 15_000)
 
-  it('an in-page move to another address forgets it, and a move back remembers it (#59)', async () => {
+  it('an in-page move to another address forgets it, even once the frame comes back (#59)', async () => {
     history.replaceState(null, '', '/ashby/posting-b/application')
     mountUploader(true)
     const first = await scan(1)
     expect(await uploadResume(1, resumeFid(first))).toEqual({ ok: true })
-    // Back to another posting's form, in the same document: its form took no Resume.
+    // Another posting's form, in the same document: its form took no Resume.
     history.pushState(null, '', '/ashby/posting-a/application')
     mountUploader(true)
     expect((await scan(2)).resumeUploaded).toBe(false)
-    // Forward again: this is the form that kept it.
+    // Back at the first form: Ashby built it again, empty.
     history.pushState(null, '', '/ashby/posting-b/application')
-    expect((await scan(3)).resumeUploaded).toBe(true)
+    mountUploader(true)
+    expect((await scan(3)).resumeUploaded).toBe(false)
+  }, 15_000)
+
+  it('Back and Forward through another posting forget it, with no Scan in between (#59)', async () => {
+    const popped = (): Promise<void> => new Promise((ok) => { addEventListener('popstate', () => ok(), { once: true }) })
+    history.replaceState(null, '', '/ashby/posting-a/application')
+    history.pushState(null, '', '/ashby/posting-b/application')
+    mountUploader(true)
+    const first = await scan(1)
+    expect(await uploadResume(1, resumeFid(first))).toEqual({ ok: true })
+    let p = popped(); history.back(); await p
+    expect(location.pathname).toBe('/ashby/posting-a/application')
+    p = popped(); history.forward(); await p
+    expect(location.pathname).toBe('/ashby/posting-b/application')
+    mountUploader(true)
+    expect((await scan(2)).resumeUploaded).toBe(false)
   }, 15_000)
 
   it('a change of query or hash alone is the same form', async () => {
