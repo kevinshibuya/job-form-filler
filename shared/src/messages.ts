@@ -281,6 +281,54 @@ export const AppliedTextsSchema = z.object({
 })
 export type AppliedTexts = z.infer<typeof AppliedTextsSchema>
 
+/**
+ * A Session's durable id (spec #120): the Side panel gives it when the
+ * Session starts and keeps it in the tab's Session. The Native host keys the
+ * Session's record by it.
+ */
+export const SessionIdSchema = z.string().min(1).max(100)
+export type SessionId = z.infer<typeof SessionIdSchema>
+
+/** How a Session ended. A record with none is abandoned, unless it is still open. */
+export const SESSION_ENDS = ['applied', 'discarded'] as const
+export const SessionEndSchema = z.enum(SESSION_ENDS)
+export type SessionEnd = z.infer<typeof SessionEndSchema>
+
+/**
+ * `session.record` (spec #120): the Side panel's Session as the Native host
+ * keeps it, sent when the Session starts and again when its Company, ATS or
+ * channel changes. An upsert by id: a field the request does not carry keeps
+ * its stored value. `startedAt` is ISO time; `url` is the address the Session
+ * started on, from which the Native host works out the Canonical URL. Once the
+ * Session has ended, only the Company and the title change.
+ */
+export const SessionRecordParamsSchema = z.object({
+  id: SessionIdSchema,
+  startedAt: z.string().datetime().optional(),
+  url: z.string().min(1).optional(),
+  title: z.string().nullable().optional(),
+  company: z.string().nullable().optional(),
+  ats: z.string().min(1).max(64).optional(),
+  channel: AppliedChannelSchema.optional(),
+}).strict()
+export type SessionRecordParams = z.infer<typeof SessionRecordParamsSchema>
+
+/** A Session's record as the Native host holds it. `ended` and `endedAt` are
+ *  null while it has no recorded end. */
+export const SessionRecordSchema = z.object({
+  id: SessionIdSchema,
+  startedAt: z.string(),
+  url: z.string().nullable(),
+  canonicalUrl: z.string().nullable(),
+  title: z.string().nullable(),
+  company: z.string().nullable(),
+  ats: z.string().nullable(),
+  channel: AppliedChannelSchema,
+  ended: SessionEndSchema.nullable(),
+  endedAt: z.string().nullable(),
+})
+export type SessionRecord = z.infer<typeof SessionRecordSchema>
+
 /* ------------------------------------------------------------ Mail account */
 
 /** The kinds of Mail account the Native host can reach. Gmail is the only one. */
@@ -390,6 +438,9 @@ export const MailSendParamsSchema = z.object({
    *  the started attempt the user gave up on. It is abandoned before this
    *  Send looks for one. */
   abandonAttempt: z.string().min(1).nullable(),
+  /** The Session the Send belongs to (spec #120): a Send that goes out
+   *  records it as applied in the same transaction. */
+  sessionId: SessionIdSchema.optional(),
 }).strict()
 export type MailSendParams = z.infer<typeof MailSendParamsSchema>
 
@@ -440,6 +491,9 @@ export const MailSendArrivedParamsSchema = z.object({
   aiDrafted: z.boolean(),
   edited: z.boolean(),
   model: z.string().nullable(),
+  /** The Session the Send belonged to (spec #120), recorded as applied in
+   *  the same transaction. */
+  sessionId: SessionIdSchema.optional(),
 }).strict()
 export type MailSendArrivedParams = z.infer<typeof MailSendArrivedParamsSchema>
 
@@ -533,6 +587,9 @@ export const HostRequestSchema = z.discriminatedUnion('method', [
       channel: AppliedChannelSchema.optional(),
       proseAnswers: z.array(KeptProseAnswerSchema).optional(),
       email: HandedOverEmailSchema.optional(),
+      // The Session the mark ends (spec #120), recorded as applied in the
+      // same transaction. A mark with none records no Session.
+      sessionId: SessionIdSchema.optional(),
     }).refine((p) => p.email === undefined || p.channel !== 'form', 'a mark with an Application email goes by email'),
   }),
   // `applyAddresses` (spec #66): the page's candidate addresses. The reply
@@ -543,6 +600,11 @@ export const HostRequestSchema = z.discriminatedUnion('method', [
     params: z.object({ url: z.string().min(1), applyAddresses: z.array(z.string()).optional() }),
   }),
   z.object({ requestId: z.string().min(1), method: z.literal('applied.list'), params: z.object({}).passthrough() }),
+  // A Session's record (spec #120): an upsert by id, sent at the start and
+  // when the Company, the ATS or the channel changes. A discard is its own
+  // request; closing the tab reports nothing.
+  z.object({ requestId: z.string().min(1), method: z.literal('session.record'), params: SessionRecordParamsSchema }),
+  z.object({ requestId: z.string().min(1), method: z.literal('session.discard'), params: z.object({ id: SessionIdSchema }).strict() }),
   // One Applied job's stored texts, read when the user opens it (spec #66).
   z.object({ requestId: z.string().min(1), method: z.literal('applied.get'), params: z.object({ id: z.number().int().positive() }) }),
   // A Capture (spec #41): the cleaned page and what the Scan decided, written

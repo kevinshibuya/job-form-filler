@@ -12,6 +12,7 @@ import {
   markApplied, putCachedResponse, saveLearnedMapping, saveSelector, setAboutMe, setAnswerBank,
   setProfile, upsertAnswer,
 } from './db/repos.js'
+import { endSession, recordSession } from './db/sessionRecords.js'
 import type { AiCaller } from './ai/aiCaller.js'
 import { AiCallError } from './ai/driver.js'
 import { buildProfileSummary, runGeneration, sanitizeDraft, type FormAnswerInput } from './llm/generate.js'
@@ -323,6 +324,7 @@ async function compute(deps: HandlerDeps, req: HostRequest): Promise<HostRespons
           url: req.params.url, company: req.params.company, jobTitle: req.params.jobTitle,
           channel: req.params.channel ?? (handed === undefined ? 'form' : 'email'),
           proseAnswers: req.params.proseAnswers ?? [],
+          ...(req.params.sessionId === undefined ? {} : { sessionId: req.params.sessionId }),
           ...(handed === undefined ? {} : {
             email: {
               ...handed, senderAddress: null, attachmentNames: [], gmailMessageId: null, gmailThreadId: null, route: 'mail_app' as const,
@@ -339,6 +341,15 @@ async function compute(deps: HandlerDeps, req: HostRequest): Promise<HostRespons
 
       case 'applied.list':
         return ok(req.requestId, { jobs: listApplied(db) })
+
+      // A Session's record (spec #120): an upsert by id. The answer is the
+      // record as it now stands.
+      case 'session.record':
+        return ok(req.requestId, recordSession(db, req.params))
+
+      // Discard ends the Session as discarded. An end already recorded stays.
+      case 'session.discard':
+        return ok(req.requestId, endSession(db, req.params.id, 'discarded'))
 
       // One Applied job's stored texts, read when the user opens it, so the
       // list stays small.

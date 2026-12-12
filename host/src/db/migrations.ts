@@ -137,6 +137,33 @@ export const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE applied_prose_answers ADD COLUMN kind TEXT NOT NULL DEFAULT 'prose' CHECK (kind IN ('prose', 'personal_fact'));
     `),
   },
+  {
+    version: 9,
+    name: 'Session records',
+    // One record per Session the Side panel started (ticket #124), keyed by
+    // the durable id it gave it. A record the Native host made from an id it
+    // had not seen may lack the address, the ATS and the title. `ended` is
+    // null while there is no recorded end: such a Session is abandoned, or
+    // still open. The Canonical URL ties a Session to the Applied job on its
+    // Job posting, and the start time places it in a date range.
+    up: (db) => db.exec(`
+      CREATE TABLE sessions (
+        id            TEXT PRIMARY KEY,
+        started_at    TEXT NOT NULL,
+        url           TEXT,
+        canonical_url TEXT,
+        title         TEXT,
+        company       TEXT,
+        ats           TEXT,
+        channel       TEXT NOT NULL DEFAULT 'form' CHECK (channel IN ('form', 'email')),
+        ended         TEXT CHECK (ended IN ('applied', 'discarded')),
+        ended_at      TEXT,
+        CHECK ((ended IS NULL) = (ended_at IS NULL))
+      );
+      CREATE INDEX sessions_by_canonical_url ON sessions (canonical_url);
+      CREATE INDEX sessions_by_start ON sessions (started_at);
+    `),
+  },
 ]
 
 /** The file carries a schema version this Native host does not know: a newer

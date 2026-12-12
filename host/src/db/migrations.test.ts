@@ -229,6 +229,52 @@ describe('openDb migrations', () => {
     db.close()
   })
 
+  it('opens a database from before Session records with its rows kept, and the new table takes a record', () => {
+    const path = tempDbPath()
+    // The shape the Native host left before ticket #124: every migration up
+    // to the kind of a kept answer, with rows in it.
+    const before = openDb(path, MIGRATIONS.slice(0, 8))
+    expect(version(before)).toBe(8)
+    setProfile(before, { email: 'ada@example.com', firstName: 'Ada' })
+    markApplied(before, {
+      url: 'https://jobs.example.com/5', company: 'Acme', jobTitle: 'Analyst', channel: 'form',
+      proseAnswers: [{ question: 'Why us?', text: 'The engines.', aiDrafted: false, edited: false, model: null, kind: 'personal_fact' }],
+    })
+    before.prepare("INSERT INTO about_me (id, text) VALUES (1, 'I write programs for engines.')").run()
+    const tables = ['profile', 'applied_jobs', 'applied_prose_answers', 'about_me', 'request_log']
+    const rowsBefore = tables.map((t) => before.prepare(`SELECT * FROM ${t} ORDER BY rowid`).all())
+    before.close()
+
+    const db = openDb(path)
+    expect(version(db)).toBe(MIGRATIONS.length)
+    expect(version(db)).toBeGreaterThan(8)
+    expect(tables.map((t) => db.prepare(`SELECT * FROM ${t} ORDER BY rowid`).all())).toEqual(rowsBefore)
+    expect(db.prepare('SELECT COUNT(*) AS n FROM sessions').get()).toEqual({ n: 0 })
+    db.prepare(
+      `INSERT INTO sessions (id, started_at, url, canonical_url, title, company, ats, channel)
+       VALUES ('s-1', '2026-12-01T09:30:00.000Z', 'https://jobs.example.com/5', 'jobs.example.com/5', 'Analyst', 'Acme', 'generic', 'form')`,
+    ).run()
+    expect(db.prepare('SELECT id, ended FROM sessions').all()).toEqual([{ id: 's-1', ended: null }])
+    db.close()
+  })
+
+  it('refuses a Session record with a channel or an end it does not know, or an end with no time', () => {
+    const db = openDb(':memory:')
+    const insert = (patch: Record<string, unknown>): unknown => db.prepare(
+      `INSERT INTO sessions (id, started_at, channel, ended, ended_at)
+       VALUES (@id, '2026-12-01T09:30:00.000Z', @channel, @ended, @endedAt)`,
+    ).run({ id: crypto.randomUUID(), channel: 'form', ended: null, endedAt: null, ...patch })
+    expect(() => insert({})).not.toThrow()
+    expect(() => insert({ ended: 'applied', endedAt: '2026-12-01T10:00:00.000Z' })).not.toThrow()
+    expect(() => insert({ ended: 'discarded', endedAt: '2026-12-01T10:00:00.000Z' })).not.toThrow()
+    expect(() => insert({ channel: 'fax' })).toThrow(/CHECK/)
+    expect(() => insert({ ended: 'abandoned', endedAt: '2026-12-01T10:00:00.000Z' })).toThrow(/CHECK/)
+    expect(() => insert({ ended: 'applied' })).toThrow(/CHECK/)
+    expect(() => insert({ id: 'same' })).not.toThrow()
+    expect(() => insert({ id: 'same' })).toThrow(/UNIQUE|PRIMARY/)
+    db.close()
+  })
+
   it('refuses a channel other than form or email', () => {
     const db = openDb(':memory:')
     expect(() => db.prepare(`INSERT INTO applied_jobs (url, canonical_url, marked_at, channel)
