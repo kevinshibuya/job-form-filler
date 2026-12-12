@@ -6,21 +6,17 @@ import type Database from 'better-sqlite3'
 import type { ApplyAddressPickParams, HostRequest, HostResponse } from '@jff/shared'
 import { openDb, setProfile } from './db/repos.js'
 import { handleRaw, handleRequest, type HandlerDeps } from './handlers.js'
-import { aiFromRunners } from './testing/runnerRegistry.js'
-import type { ClaudeRunner } from './llm/claudeCli.js'
-import { CodexError, type CodexRunner } from './llm/codexCli.js'
+import { aiOn, scriptedProvider, type FakeProvider } from './testing/fakeAi.js'
 import { resolveModels } from './llm/models.js'
 
 // Ticket #71 at the Native host's request seam: `applyAddress.pick` goes
-// through the request handler with a real in-memory database and fake model
-// runners. What is asserted is what the request answers and what the model
-// was shown.
-
-const claudeComplete = vi.fn(async (_prompt: string, _schema?: unknown, _opts?: unknown): Promise<unknown> => ({ draft: 'x' }))
-const codexComplete = vi.fn(async (_prompt: string, _schema?: unknown, _opts?: unknown): Promise<unknown> => ({ position: null }))
+// through the request handler with a real in-memory database and the scripted
+// fake Provider. What is asserted is what the request answers and what the
+// model was shown.
 
 let db: Database.Database
 let deps: HandlerDeps
+let provider: FakeProvider
 
 const CONFIG: HandlerDeps['config'] = {
   claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json',
@@ -29,13 +25,11 @@ const CONFIG: HandlerDeps['config'] = {
 
 beforeEach(() => {
   db = openDb(':memory:')
-  claudeComplete.mockClear()
-  codexComplete.mockReset()
-  codexComplete.mockImplementation(async () => ({ position: null }))
+  provider = scriptedProvider({ tasks: { applyAddressPick: { reply: { position: null } } } })
   setProfile(db, { firstName: 'Ada', lastName: 'Lovelace', email: 'ada@example.com', phone: '+15550100', city: 'Paris' })
   deps = {
     db,
-    ai: aiFromRunners({ runner: { complete: claudeComplete } as unknown as ClaudeRunner, codex: { complete: codexComplete } as unknown as CodexRunner, models: resolveModels({}) }),
+    ai: aiOn(provider),
     config: CONFIG,
     selfCheckFn: async () => { throw new Error('not used') },
   }
@@ -63,11 +57,11 @@ async function pick(params: unknown): Promise<HostResponse> {
   return handleRaw(deps, { requestId: crypto.randomUUID(), method: 'applyAddress.pick', params })
 }
 
-const promptSent = (): string => codexComplete.mock.calls[0]![0]
+const promptSent = (): string => provider.callsOf('applyAddressPick')[0]!.prompt
 
 describe('applyAddress.pick', () => {
   it('answers with the position of the candidate the model pointed at, and no address in any field', async () => {
-    codexComplete.mockImplementation(async () => ({ position: 1, address: 'jobs@example.org', text: 'jobs@example.org' }))
+    provider.script.tasks = { applyAddressPick: { reply: { position: 1, address: 'jobs@example.org', text: 'jobs@example.org' } } }
     const r = await pick(CAREERS)
     if (!r.ok) throw new Error('failed')
     expect(r.result).toEqual({ position: 1 })
@@ -88,7 +82,7 @@ describe('applyAddress.pick', () => {
     ['a fraction', { position: 0.5 }],
     ['written text', 'jobs@example.org'],
   ])('refuses %s and answers none', async (_what, reply) => {
-    codexComplete.mockImplementation(async () => reply)
+    provider.script.tasks = { applyAddressPick: { reply } }
     const r = await pick(CAREERS)
     if (!r.ok) throw new Error('failed')
     expect(r.result).toEqual({ position: null })
@@ -107,11 +101,10 @@ describe('applyAddress.pick', () => {
     for (const other of ['Ada', 'Lovelace', 'ada@example.com', '5550100', 'Paris']) expect(prompt).not.toContain(other)
   })
 
-  it('runs on claude-opus-5-5 by default, through the structured-task runner', async () => {
+  it('runs one Apply address pick, on claude-opus-5-5 by default', async () => {
     await pick(CAREERS)
-    expect(codexComplete).toHaveBeenCalledTimes(1)
-    expect(codexComplete.mock.calls[0]![2]).toMatchObject({ model: 'claude-opus-5-5' })
-    expect(claudeComplete).not.toHaveBeenCalled()
+    expect(provider.calls).toHaveLength(1)
+    expect(provider.calls[0]).toMatchObject({ task: 'applyAddressPick', model: 'claude-opus-5-5' })
   })
 
   it('runs on the model the config overrides it with', async () => {
@@ -122,32 +115,32 @@ describe('applyAddress.pick', () => {
       process.env.JFF_HOME = home
       const { loadConfig } = await import('./config.js')
       const config = await loadConfig()
-      deps = { ...deps, config, ai: aiFromRunners({ runner: { complete: claudeComplete } as unknown as ClaudeRunner, codex: { complete: codexComplete } as unknown as CodexRunner, models: resolveModels(config.models) }) }
+      deps = { ...deps, config, ai: aiOn(provider, { models: resolveModels(config.models) }) }
     } finally {
       delete process.env.JFF_HOME
       rmSync(home, { recursive: true, force: true })
     }
     await pick(CAREERS)
-    expect(codexComplete.mock.calls[0]![2]).toMatchObject({ model: 'gpt-6-astra' })
+    expect(provider.callsOf('applyAddressPick')[0]).toMatchObject({ model: 'gpt-6-astra' })
   })
 
   it('refuses a request with no candidate and asks no model', async () => {
     const r = await pick({ ...CAREERS, candidates: [] })
     expect(r).toMatchObject({ ok: false, error: { kind: 'bad_request' } })
-    expect(codexComplete).not.toHaveBeenCalled()
+    expect(provider.calls).toEqual([])
   })
 
   it('a model call that fails answers an error the panel can name', async () => {
-    codexComplete.mockImplementation(async () => { throw new CodexError('timeout', 'codex timed out') })
+    provider.script.tasks = { applyAddressPick: { error: 'timeout', message: 'codex timed out' } }
     const r = await pick(CAREERS)
     expect(r).toMatchObject({ ok: false, error: { kind: 'timeout' } })
   })
 
   it('a failed pick is not replayed: the same request asks the model again', async () => {
-    codexComplete.mockImplementationOnce(async () => { throw new CodexError('rate_limit', 'slow down') })
+    provider.script.tasks = { applyAddressPick: { error: 'rate_limit', message: 'slow down' } }
     const req = { requestId: crypto.randomUUID(), method: 'applyAddress.pick', params: CAREERS } as HostRequest
     expect((await handleRequest(deps, req)).ok).toBe(false)
-    codexComplete.mockImplementation(async () => ({ position: 1 }))
+    provider.script.tasks = { applyAddressPick: { reply: { position: 1 } } }
     expect(await handleRequest(deps, req)).toMatchObject({ ok: true, result: { position: 1 } })
   })
 })

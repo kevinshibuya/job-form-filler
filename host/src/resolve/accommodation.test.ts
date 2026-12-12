@@ -1,15 +1,12 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach } from 'vitest'
 import type Database from 'better-sqlite3'
 import { ACCOMMODATION_REASON, type EnumField, type HostRequest, type HostResponse, type Resolution } from '@jff/shared'
 import { openDb, setProfile } from '../db/repos.js'
 import { handleRequest, type HandlerDeps } from '../handlers.js'
-import { aiFromRunners } from '../testing/runnerRegistry.js'
-import type { ClaudeRunner } from '../llm/claudeCli.js'
-import { CodexError, type CodexRunner } from '../llm/codexCli.js'
-import { resolveModels } from '../llm/models.js'
+import { aiOn, scriptedProvider, type FakeProvider } from '../testing/fakeAi.js'
 
 // Seam 1 of spec #98: `resolve.mapping` through the host's request handler,
-// with a real in-memory database and a fake Mapping runner. A Needs input
+// with a real in-memory database and the scripted fake Provider. A Needs input
 // Field whose label asks about accommodation needs comes back with the reason
 // `accommodation`, whatever label Mapping gave it and when Mapping fails: the
 // rule is on the wording, never the model's (ADR 0014).
@@ -19,19 +16,18 @@ type Entry = Record<string, unknown> & { ref: string }
 let db: Database.Database
 let deps: HandlerDeps
 let reply: (ref: string) => Entry
-const mapping = vi.fn()
+let provider: FakeProvider
 
 beforeEach(() => {
   db = openDb(':memory:')
   setProfile(db, { fullName: 'Ada Lovelace', email: 'ada@example.com', phone: '+15550100' })
   reply = (ref) => ({ ref, decision: 'custom', knownKey: null, answerId: null, fieldClass: 'prose' })
-  mapping.mockReset()
-  mapping.mockImplementation(async (prompt: string) =>
-    [...prompt.matchAll(/^- ref=(\S+)/gm)].map((m) => reply(m[1]!)))
-  const unused = { complete: vi.fn(async () => { throw new Error('claude is not part of Resolution') }) }
+  provider = scriptedProvider({
+    tasks: { mapping: ({ prompt }) => ({ reply: [...prompt.matchAll(/^- ref=(\S+)/gm)].map((m) => reply(m[1]!)) }) },
+  })
   deps = {
     db,
-    ai: aiFromRunners({ runner: unused as unknown as ClaudeRunner, codex: { complete: mapping } as unknown as CodexRunner, models: resolveModels({}) }),
+    ai: aiOn(provider),
     config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt', models: {} },
     selfCheckFn: async () => { throw new Error('not used') },
   }
@@ -78,7 +74,7 @@ describe('A question about accommodation needs carries the reason accommodation'
   })
 
   it('when Mapping fails', async () => {
-    mapping.mockImplementation(async () => { throw new CodexError('rate_limit', 'usage limit reached') })
+    provider.script.tasks = { mapping: { error: 'rate_limit', message: 'usage limit reached' } }
     const out = await mapped([WHY, ACCOMMODATION, ADAPTACAO])
     expect(out.llmError).toMatchObject({ kind: 'rate_limit' })
     const r = byFid(out.resolutions)
@@ -88,7 +84,7 @@ describe('A question about accommodation needs carries the reason accommodation'
   })
 
   it('when the Mapping reply leaves it out', async () => {
-    mapping.mockImplementation(async () => [{ ref: '0:1', decision: 'custom', knownKey: null, answerId: null, fieldClass: 'prose' }])
+    provider.script.tasks = { mapping: { reply: [{ ref: '0:1', decision: 'custom', knownKey: null, answerId: null, fieldClass: 'prose' }] } }
     const r = byFid((await mapped([WHY, ACCOMMODATION])).resolutions)
     expect(r.get(2)).toMatchObject({ tier: 'needs_input', reason: ACCOMMODATION_REASON })
   })

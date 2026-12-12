@@ -1,14 +1,11 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach } from 'vitest'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative, resolve as resolvePath } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { HostRequestSchema, type HostRequest } from '@jff/shared'
 import { openDb } from '../db/repos.js'
 import { handleRequest, type HandlerDeps } from '../handlers.js'
-import { aiFromRunners } from '../testing/runnerRegistry.js'
-import type { ClaudeRunner } from '../llm/claudeCli.js'
-import type { CodexRunner } from '../llm/codexCli.js'
-import { resolveModels } from '../llm/models.js'
+import { aiOn, scriptedProvider, type FakeProvider } from '../testing/fakeAi.js'
 
 // Resolution runs in two requests, `resolve.first` and `resolve.mapping`. The
 // single request that ran both steps in one pass is gone: the shared schema
@@ -26,16 +23,19 @@ const params = {
   }],
 }
 
-const claudeComplete = vi.fn(async (): Promise<unknown> => ({ draft: 'x' }))
-const codexComplete = vi.fn(async (): Promise<unknown> => [{ ref: '0:1', decision: 'custom', knownKey: null, answerId: null }])
 let deps: HandlerDeps
+let provider: FakeProvider
 
 beforeEach(() => {
-  claudeComplete.mockClear()
-  codexComplete.mockClear()
+  provider = scriptedProvider({
+    tasks: {
+      mapping: { reply: [{ ref: '0:1', decision: 'custom', knownKey: null, answerId: null }] },
+      generate: { reply: { draft: 'x' } },
+    },
+  })
   deps = {
     db: openDb(':memory:'),
-    ai: aiFromRunners({ runner: { complete: claudeComplete } as unknown as ClaudeRunner, codex: { complete: codexComplete } as unknown as CodexRunner, models: resolveModels({}) }),
+    ai: aiOn(provider),
     config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt', models: {} },
     selfCheckFn: async () => { throw new Error('not used') },
   }
@@ -56,8 +56,7 @@ describe('the single resolve request is gone', () => {
     const requestId = crypto.randomUUID()
     const r = await handleRequest(deps, { requestId, method: GONE, params } as unknown as HostRequest)
     expect(r).toMatchObject({ requestId, ok: false, error: { kind: 'bad_request' } })
-    expect(codexComplete).not.toHaveBeenCalled()
-    expect(claudeComplete).not.toHaveBeenCalled()
+    expect(provider.calls).toEqual([])
   })
 
   it('a repeated resolve request id is still a bad request, not a replayed success', async () => {

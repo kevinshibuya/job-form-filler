@@ -1,12 +1,9 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach } from 'vitest'
 import type Database from 'better-sqlite3'
 import type { EnumField, FieldHandle, Resolution, WidgetKind } from '@jff/shared'
 import { openDb, setAnswerBank, setProfile, upsertAnswer } from '../db/repos.js'
 import { handleRequest, type HandlerDeps } from '../handlers.js'
-import { aiFromRunners } from '../testing/runnerRegistry.js'
-import type { ClaudeRunner } from '../llm/claudeCli.js'
-import type { CodexRunner } from '../llm/codexCli.js'
-import { resolveModels } from '../llm/models.js'
+import { aiOn, scriptedProvider, type FakeProvider } from '../testing/fakeAi.js'
 import { normalizeQuestion } from './normalize.js'
 import { learnedValueOf, learnedWordingsFor } from './learnedWordings.js'
 
@@ -15,15 +12,15 @@ import { learnedValueOf, learnedWordingsFor } from './learnedWordings.js'
 // Learned wording with the key and the Value it stood for, and joins the
 // candidate words of later Resolutions of that key while the Value is the one
 // it was learned for. Requests go through the host's request handler with a
-// real in-memory database and a fake Mapping runner that must never be asked
-// for a pick. The persona is Ada Lovelace; the countries are not the
+// real in-memory database and the scripted fake Provider, which must never be
+// asked for a pick. The persona is Ada Lovelace; the countries are not the
 // maintainer's.
 
 type Decision = { decision: 'known_key' | 'reuse_answer' | 'custom'; knownKey?: string; answerId?: number }
 
 let db: Database.Database
 let deps: HandlerDeps
-let codex: ReturnType<typeof vi.fn>
+let provider: FakeProvider
 let decide: (ref: string) => Decision
 
 beforeEach(() => {
@@ -31,16 +28,16 @@ beforeEach(() => {
   setProfile(db, { fullName: 'Ada Lovelace', email: 'ada@example.com', phone: '+15550100', country: 'France' })
   setAnswerBank(db, { relocate: 'yes', workAuth: '["de","fr"]', pronouns: 'she/her' })
   decide = () => ({ decision: 'custom' })
-  codex = vi.fn(async (prompt: string) => {
-    if (/You match a stored answer to one of the options/.test(prompt)) throw new Error('no model pick is part of Resolution')
-    return [...prompt.matchAll(/^- ref=(\S+)/gm)].map((m) => {
+  // No model pick is part of Resolution: an Option pick the script does not cover fails the test.
+  const mapping = (prompt: string) =>
+    [...prompt.matchAll(/^- ref=(\S+)/gm)].map((m) => {
       const d = decide(m[1]!)
       return { ref: m[1]!, decision: d.decision, knownKey: d.knownKey ?? null, answerId: d.answerId ?? null }
     })
-  })
+  provider = scriptedProvider({ tasks: { mapping: ({ prompt }) => ({ reply: mapping(prompt) }) } })
   deps = {
     db,
-    ai: aiFromRunners({ runner: { complete: vi.fn(async () => { throw new Error('claude is not part of Resolution') }) } as unknown as ClaudeRunner, codex: { complete: codex } as unknown as CodexRunner, models: resolveModels({}) }),
+    ai: aiOn(provider),
     config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt', models: {} },
     selfCheckFn: async () => { throw new Error('not used') },
   }
@@ -93,7 +90,7 @@ describe('a relocation dropdown whose Options say yes in their own words', () =>
     expect(r).toMatchObject({ tier: 'auto', key: 'relocate', value: 'Yes' })
     expect(r.candidates).toContain(OPEN)
     expect(r.candidates).toContain('Yes')
-    expect(codex).not.toHaveBeenCalled()
+    expect(provider.callsOf('mapping')).toEqual([])
   })
 
   it('a wording learned on a Portuguese form for "Sim" is a candidate for the yes on an English one', async () => {
@@ -188,7 +185,7 @@ describe('a pronoun checkbox group', () => {
     const r = await resolved(field('Pronouns', 'checkboxgroup', PRONOUNS))
     expect(r).toMatchObject({ tier: 'auto', key: 'pronouns', value: 'She / her (elle)' })
     expect(r.identifiedValue).toBeUndefined()
-    expect(codex).not.toHaveBeenCalled()
+    expect(provider.callsOf('mapping')).toEqual([])
   })
 
   it('a learned Option the group does not offer changes nothing', async () => {

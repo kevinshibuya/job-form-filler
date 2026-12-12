@@ -1,8 +1,7 @@
-import { describe, it, expect, vi } from 'vitest'
-import { aiFromRunners } from '../testing/runnerRegistry.js'
+import { describe, it, expect } from 'vitest'
+import { aiOn, scriptedProvider, type FakeEntry } from '../testing/fakeAi.js'
 import { resolveModels } from './models.js'
 import type { GenerationInput } from './generate.js'
-import type { CodexRunner } from './codexCli.js'
 import { buildReviewPrompt, reviewDraft } from './reviewDraft.js'
 
 const input: GenerationInput = {
@@ -75,27 +74,26 @@ describe('buildReviewPrompt', () => {
 })
 
 describe('reviewDraft', () => {
+  const MODELS = resolveModels({ reviewDraft: 'gpt-5.6-sol' })
+  const checkerAnswering = (entry: FakeEntry) => aiOn(scriptedProvider({ tasks: { reviewDraft: entry } }), { models: MODELS })
+
   it('returns the reviewer draft and the sentences it flagged', async () => {
-    const runner = { complete: vi.fn(async () => ({ draft: 'refined', unsupported: ['I need no help.'] })) } as unknown as CodexRunner
-    await expect(reviewDraft(aiFromRunners({ runner: runner, codex: runner, models: resolveModels({ reviewDraft: 'gpt-5.6-sol' }) }), 'reviewDraft', input, 'original'))
+    await expect(reviewDraft(checkerAnswering({ reply: { draft: 'refined', unsupported: ['I need no help.'] } }), 'reviewDraft', input, 'original'))
       .resolves.toEqual({ draft: 'refined', unsupported: ['I need no help.'] })
   })
 
   it('reads a reply in the old shape as one that flagged nothing', async () => {
-    const runner = { complete: vi.fn(async () => ({ draft: 'refined' })) } as unknown as CodexRunner
-    await expect(reviewDraft(aiFromRunners({ runner: runner, codex: runner, models: resolveModels({ reviewDraft: 'gpt-5.6-sol' }) }), 'reviewDraft', input, 'original'))
+    await expect(reviewDraft(checkerAnswering({ reply: { draft: 'refined' } }), 'reviewDraft', input, 'original'))
       .resolves.toEqual({ draft: 'refined', unsupported: [] })
   })
 
   it('reads a null list as one that flagged nothing', async () => {
-    const runner = { complete: vi.fn(async (_p: string, schema: { parse: (v: unknown) => unknown }) => schema.parse({ draft: 'refined', unsupported: null })) } as unknown as CodexRunner
-    await expect(reviewDraft(aiFromRunners({ runner: runner, codex: runner, models: resolveModels({ reviewDraft: 'gpt-5.6-sol' }) }), 'reviewDraft', input, 'original'))
+    await expect(reviewDraft(checkerAnswering(({ schema }) => ({ reply: schema.parse({ draft: 'refined', unsupported: null }) })), 'reviewDraft', input, 'original'))
       .resolves.toEqual({ draft: 'refined', unsupported: [] })
   })
 
-  it('propagates a codex failure to the caller (the handler degrades, not this module)', async () => {
-    const runner = { complete: vi.fn(async () => { throw new Error('codex died') }) } as unknown as CodexRunner
-    await expect(reviewDraft(aiFromRunners({ runner: runner, codex: runner, models: resolveModels({ reviewDraft: 'gpt-5.6-sol' }) }), 'reviewDraft', input, 'original')).rejects.toThrow('codex died')
+  it('propagates a checker failure to the caller (the handler degrades, not this module)', async () => {
+    await expect(reviewDraft(checkerAnswering({ error: 'process', message: 'codex died' }), 'reviewDraft', input, 'original')).rejects.toThrow('codex died')
   })
 })
 

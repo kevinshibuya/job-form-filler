@@ -1,8 +1,7 @@
-import { describe, it, expect, vi } from 'vitest'
-import { aiFromRunners } from '../testing/runnerRegistry.js'
+import { describe, it, expect } from 'vitest'
+import { aiOn, scriptedProvider } from '../testing/fakeAi.js'
 import { resolveModels } from './models.js'
 import type { ApplyAddressCandidate } from '@jff/shared'
-import type { CodexRunner } from './codexCli.js'
 import { buildApplyAddressPickPrompt, runApplyAddressPick, validateApplyAddressPick, type ApplyAddressPickInput } from './applyAddressPick.js'
 
 const JOBS: ApplyAddressCandidate = {
@@ -24,10 +23,7 @@ const input: ApplyAddressPickInput = {
   jobText: 'Acme is hiring a senior developer to build analytical engines.',
 }
 
-const runnerReplying = (reply: unknown) => {
-  const complete = vi.fn(async (_prompt: string, _schema?: unknown, _opts?: unknown): Promise<unknown> => reply)
-  return { runner: { complete } as unknown as CodexRunner, complete }
-}
+const providerReplying = (reply: unknown) => scriptedProvider({ tasks: { applyAddressPick: { reply } } })
 
 /** The prompt with every fenced payload emptied: what lies outside the fences.
  *  A payload here holds no `<`, so a match never runs from a tag the preamble
@@ -115,25 +111,24 @@ describe('validateApplyAddressPick', () => {
 
 describe('runApplyAddressPick', () => {
   it('sends the prompt under the given model and answers the position', async () => {
-    const { runner, complete } = runnerReplying({ position: 1 })
-    expect(await runApplyAddressPick(aiFromRunners({ runner: runner, codex: runner, models: resolveModels({ applyAddressPick: 'gpt-6.1-sol' }) }), input)).toBe(1)
-    expect(complete).toHaveBeenCalledTimes(1)
-    expect(complete.mock.calls[0]![2]).toMatchObject({ model: 'gpt-6.1-sol' })
+    const provider = providerReplying({ position: 1 })
+    expect(await runApplyAddressPick(aiOn(provider, { models: resolveModels({ applyAddressPick: 'gpt-6.1-sol' }) }), input)).toBe(1)
+    expect(provider.calls).toHaveLength(1)
+    expect(provider.calls[0]).toMatchObject({ task: 'applyAddressPick', model: 'gpt-6.1-sol' })
   })
 
   it('answers none for a position outside the list', async () => {
-    const { runner } = runnerReplying({ position: 2 })
-    expect(await runApplyAddressPick(aiFromRunners({ runner: runner, codex: runner, models: resolveModels({ applyAddressPick: 'm' }) }), input)).toBeNull()
+    expect(await runApplyAddressPick(aiOn(providerReplying({ position: 2 }), { models: resolveModels({ applyAddressPick: 'm' }) }), input)).toBeNull()
   })
 
   it('asks nothing when there is no candidate', async () => {
-    const { runner, complete } = runnerReplying({ position: 0 })
-    expect(await runApplyAddressPick(aiFromRunners({ runner: runner, codex: runner, models: resolveModels({ applyAddressPick: 'm' }) }), { ...input, candidates: [] })).toBeNull()
-    expect(complete).not.toHaveBeenCalled()
+    const provider = providerReplying({ position: 0 })
+    expect(await runApplyAddressPick(aiOn(provider, { models: resolveModels({ applyAddressPick: 'm' }) }), { ...input, candidates: [] })).toBeNull()
+    expect(provider.calls).toEqual([])
   })
 
-  it('lets a runner failure through, so the caller can say the pick failed', async () => {
-    const complete = vi.fn(async () => { throw new Error('boom') })
-    await expect(runApplyAddressPick(aiFromRunners({ runner: { complete } as unknown as CodexRunner, codex: { complete } as unknown as CodexRunner, models: resolveModels({ applyAddressPick: 'm' }) }), input)).rejects.toThrow('boom')
+  it('lets a failed call through, so the caller can say the pick failed', async () => {
+    const provider = scriptedProvider({ tasks: { applyAddressPick: { error: 'process', message: 'boom' } } })
+    await expect(runApplyAddressPick(aiOn(provider, { models: resolveModels({ applyAddressPick: 'm' }) }), input)).rejects.toThrow('boom')
   })
 })

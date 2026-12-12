@@ -2,10 +2,8 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import type Database from 'better-sqlite3'
 import { openDb, setProfile, getProfile, getAnswerBank, getSelector, getLearnedMapping, upsertAnswer } from './db/repos.js'
 import { handleRequest, type HandlerDeps } from './handlers.js'
-import { aiFromRunners } from './testing/runnerRegistry.js'
-import { HostRequestSchema } from '@jff/shared'
-import { ClaudeError, type ClaudeRunner } from './llm/claudeCli.js'
-import { CodexError, type CodexRunner } from './llm/codexCli.js'
+import { aiOn, scriptedProvider, type FakeOutcome, type FakeProvider } from './testing/fakeAi.js'
+import { HostRequestSchema, type Task } from '@jff/shared'
 import { resolveModels } from './llm/models.js'
 import { log } from './log.js'
 
@@ -15,15 +13,16 @@ vi.mock('./log.js', () => ({ log: vi.fn() }))
 
 let db: Database.Database
 let deps: HandlerDeps
+let provider: FakeProvider
 
-// `complete` is generic on ClaudeRunner, so a plain vi.fn needs an explicit cast.
-// The mock is kept in its own binding: the cast erases the Mock type, so
-// `runner.complete.mockClear()` would not typecheck through `runner`.
-const complete = vi.fn(async (_prompt: string, _schema?: unknown): Promise<unknown> => [])
-const runner = { complete } as unknown as ClaudeRunner
+/** Queues the fake Provider's answers to a Task, one per call, after those already queued. */
+function queue(task: Task, ...outcomes: FakeOutcome[]): void {
+  const queued = provider.script.tasks?.[task]
+  provider.script.tasks = { ...provider.script.tasks, [task]: [...(Array.isArray(queued) ? queued : []), ...outcomes] }
+}
 
-const codexComplete = vi.fn(async (_prompt: string, _schema?: unknown): Promise<unknown> => ({ draft: 'reviewed' }))
-const codex = { complete: codexComplete } as unknown as CodexRunner
+/** The prompt of a Task's first call. */
+const promptOf = (task: Task): string => provider.callsOf(task)[0]!.prompt
 
 /** The Generation model resolveModels({}) names: every reply carries it. */
 const WRITER = 'claude-opus-5-5'
@@ -35,12 +34,11 @@ const genReq = (requestId: string) => ({
 
 beforeEach(() => {
   db = openDb(':memory:')
-  complete.mockClear()
-  codexComplete.mockClear()
+  provider = scriptedProvider({ tasks: {} })
   vi.mocked(log).mockClear()
   deps = {
     db,
-    ai: aiFromRunners({ runner, codex, models: resolveModels({}) }),
+    ai: aiOn(provider),
     config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt', models: {} },
     selfCheckFn: async () => ({
       node: { ok: true, version: 'v20.0.0' },
@@ -135,10 +133,10 @@ describe('handleRequest', () => {
   })
 
   it('passes the generate description through to the prompt, fenced', async () => {
-    complete.mockResolvedValueOnce({ draft: 'ok' })
-    // Task 9: generate now pipes the claude draft through the codex reviewer
-    // before returning, so the result reflects codexComplete's mocked reply.
-    codexComplete.mockResolvedValueOnce({ draft: 'ok' })
+    queue('generate', { reply: { draft: 'ok' } })
+    // Task 9: generate pipes the writer's Draft through the Draft check before
+    // returning, so the result reflects the check's reply.
+    queue('reviewDraft', { reply: { draft: 'ok' } })
     const r = await handleRequest(deps, {
       requestId: 'gen1', method: 'generate',
       params: {
@@ -149,40 +147,42 @@ describe('handleRequest', () => {
       },
     })
     expect(r).toMatchObject({ ok: true, result: { draft: 'ok' } })
-    const prompt = complete.mock.calls[0]![0] as string
+    const prompt = promptOf('generate')
     expect(prompt).toContain('<field_description>Please include: timeline and impact</field_description>')
   })
 
-  it('pipes the claude draft through the codex reviewer and returns the sanitized reviewed draft', async () => {
-    complete.mockResolvedValueOnce({ draft: 'claude draft' })
-    codexComplete.mockResolvedValueOnce({ draft: 'reviewed draft — tight.' })
+  it('pipes the writer\'s Draft through the Draft check and returns the sanitized checked Draft', async () => {
+    queue('generate', { reply: { draft: 'claude draft' } })
+    queue('reviewDraft', { reply: { draft: 'reviewed draft — tight.' } })
     const r = await handleRequest(deps, genReq('gen-r1'))
     // sanitizeDraft applies to the FINAL text: the reviewer's spaced em-dash is scrubbed.
     expect(r).toMatchObject({ ok: true, result: { draft: 'reviewed draft, tight.' } })
-    expect(codexComplete.mock.calls[0]![0] as string).toContain('claude draft')
+    expect(promptOf('reviewDraft')).toContain('claude draft')
   })
 
-  it('falls back to the unreviewed claude draft on ANY codex failure class', async () => {
-    const failures = [
-      Object.assign(new Error('spawn codex ENOENT'), { code: 'ENOENT' }),
-      new CodexError('timeout', 'codex exec exceeded 120000ms'),
-      new CodexError('invalid_output', 'no JSON'),
-      new CodexError('process', 'exit 1'),
+  it('falls back to the unchecked Draft on ANY failure of the Draft check', async () => {
+    const failures: FakeOutcome[] = [
+      { error: 'not_installed', message: 'spawn codex ENOENT' },
+      { error: 'timeout', message: 'codex exec exceeded 120000ms' },
+      { error: 'invalid_output', message: 'no JSON' },
+      { error: 'process', message: 'exit 1' },
+      { error: 'not_authed', message: 'signed out' },
+      { error: 'rate_limit', message: 'at its limit' },
     ]
     for (let i = 0; i < failures.length; i++) {
-      complete.mockResolvedValueOnce({ draft: 'claude draft' })
-      codexComplete.mockRejectedValueOnce(failures[i]!)
+      queue('generate', { reply: { draft: 'claude draft' } })
+      queue('reviewDraft', failures[i]!)
       const r = await handleRequest(deps, genReq(`gen-fb-${i}`)) // unique ids — the response cache replays repeats
       expect(r).toMatchObject({ ok: true, result: { draft: 'claude draft' } })
     }
   })
 
   it('carries the Draft and a sentence the Draft check flags as a warning', async () => {
-    complete.mockResolvedValueOnce({ draft: 'claude draft' })
-    codexComplete.mockResolvedValueOnce({
+    queue('generate', { reply: { draft: 'claude draft' } })
+    queue('reviewDraft', { reply: {
       draft: 'I would enjoy this role. I do not need any accommodations.',
       unsupported: ['I do not need any accommodations.'],
-    })
+    } })
     const r = await handleRequest(deps, genReq('gen-w1'))
     expect(r).toEqual({ requestId: 'gen-w1', ok: true, result: {
       draft: 'I would enjoy this role. I do not need any accommodations.',
@@ -192,11 +192,11 @@ describe('handleRequest', () => {
   })
 
   it('quotes a flagged sentence that differs from the Draft only in spacing or in a dash the clean-up rewrote', async () => {
-    complete.mockResolvedValueOnce({ draft: 'claude draft' })
-    codexComplete.mockResolvedValueOnce({
+    queue('generate', { reply: { draft: 'claude draft' } })
+    queue('reviewDraft', { reply: {
       draft: 'I can start soon — next month works. I do not need any accommodations.',
       unsupported: ['I can start soon — next month works.', 'I do not  need any\naccommodations .'],
-    })
+    } })
     const r = await handleRequest(deps, genReq('gen-w2'))
     expect(r).toMatchObject({ ok: true, result: {
       draft: 'I can start soon, next month works. I do not need any accommodations.',
@@ -205,61 +205,61 @@ describe('handleRequest', () => {
   })
 
   it('drops a flagged sentence the Draft does not contain', async () => {
-    complete.mockResolvedValueOnce({ draft: 'claude draft' })
-    codexComplete.mockResolvedValueOnce({
+    queue('generate', { reply: { draft: 'claude draft' } })
+    queue('reviewDraft', { reply: {
       draft: 'I would enjoy this role. I do not need any accommodations.',
       unsupported: ['I have no disability.', 'I do not need any accommodations.'],
-    })
+    } })
     const r = await handleRequest(deps, genReq('gen-w3'))
     expect(r).toMatchObject({ ok: true, result: { unsupportedClaims: ['I do not need any accommodations.'] } })
 
-    complete.mockResolvedValueOnce({ draft: 'claude draft' })
-    codexComplete.mockResolvedValueOnce({ draft: 'I would enjoy this role.', unsupported: ['I have no disability.'] })
+    queue('generate', { reply: { draft: 'claude draft' } })
+    queue('reviewDraft', { reply: { draft: 'I would enjoy this role.', unsupported: ['I have no disability.'] } })
     const only = await handleRequest(deps, genReq('gen-w4'))
     expect(only).toEqual({ requestId: 'gen-w4', ok: true, result: { draft: 'I would enjoy this role.', model: WRITER } })
   })
 
   it('gives no warning when the Draft check flags nothing, or replies in the old shape', async () => {
-    complete.mockResolvedValueOnce({ draft: 'claude draft' })
-    codexComplete.mockResolvedValueOnce({ draft: 'I would enjoy this role.', unsupported: [] })
+    queue('generate', { reply: { draft: 'claude draft' } })
+    queue('reviewDraft', { reply: { draft: 'I would enjoy this role.', unsupported: [] } })
     expect(await handleRequest(deps, genReq('gen-w5')))
       .toEqual({ requestId: 'gen-w5', ok: true, result: { draft: 'I would enjoy this role.', model: WRITER } })
 
-    complete.mockResolvedValueOnce({ draft: 'claude draft' })
-    codexComplete.mockResolvedValueOnce({ draft: 'I would enjoy this role.' })
+    queue('generate', { reply: { draft: 'claude draft' } })
+    queue('reviewDraft', { reply: { draft: 'I would enjoy this role.' } })
     expect(await handleRequest(deps, genReq('gen-w6')))
       .toEqual({ requestId: 'gen-w6', ok: true, result: { draft: 'I would enjoy this role.', model: WRITER } })
   })
 
   it('returns the unchecked Draft with no unsupported-claim warning when the Draft check fails', async () => {
-    complete.mockResolvedValueOnce({ draft: 'I do not need any accommodations.' })
-    codexComplete.mockRejectedValueOnce(new CodexError('timeout', 'codex exec exceeded 120000ms'))
+    queue('generate', { reply: { draft: 'I do not need any accommodations.' } })
+    queue('reviewDraft', { error: 'timeout', message: 'codex exec exceeded 120000ms' })
     expect(await handleRequest(deps, genReq('gen-w7')))
       .toEqual({ requestId: 'gen-w7', ok: true, result: { draft: 'I do not need any accommodations.', model: WRITER } })
   })
 
   it('a Draft check that times out is attempted once, and the Draft ships unchecked', async () => {
-    complete.mockResolvedValueOnce({ draft: 'I would enjoy this role.' })
-    codexComplete.mockRejectedValueOnce(new CodexError('timeout', 'codex exec exceeded 120000ms'))
+    queue('generate', { reply: { draft: 'I would enjoy this role.' } })
+    queue('reviewDraft', { error: 'timeout', message: 'codex exec exceeded 120000ms' })
     expect(await handleRequest(deps, genReq('gen-once')))
       .toEqual({ requestId: 'gen-once', ok: true, result: { draft: 'I would enjoy this role.', model: WRITER } })
-    expect(codexComplete).toHaveBeenCalledTimes(1)
+    expect(provider.callsOf('reviewDraft')).toHaveLength(1)
   })
 
-  it('a claude failure surfaces as the host error and codex is never consulted', async () => {
-    complete.mockRejectedValueOnce(new ClaudeError('rate_limit', 'limit'))
+  it('a writer failure surfaces as the host error and the Draft check is never consulted', async () => {
+    queue('generate', { error: 'rate_limit', message: 'limit' })
     const r = await handleRequest(deps, genReq('gen-cf'))
     expect(r).toMatchObject({ ok: false, error: { kind: 'rate_limit' } })
-    expect(codexComplete).not.toHaveBeenCalled()
+    expect(provider.callsOf('reviewDraft')).toEqual([])
   })
 
   it('facts.extract maps CV text onto the closed key set, stripping unknown keys', async () => {
-    codexComplete.mockResolvedValueOnce({ email: 'k@x.com', ssn: '123', salary: ' R$ 18k ' })
+    queue('factsExtract', { reply: { email: 'k@x.com', ssn: '123', salary: ' R$ 18k ' } })
     const r = await handleRequest(deps, { requestId: 'fx1', method: 'facts.extract', params: { cvText: 'CV BODY' } })
     expect(r).toMatchObject({ ok: true, result: { email: 'k@x.com', salary: 'R$ 18k' } })
     const result = (r as { result: Record<string, string> }).result
     expect('ssn' in result).toBe(false)
-    expect(codexComplete.mock.calls[0]![0] as string).toContain('CV BODY')
+    expect(promptOf('factsExtract')).toContain('CV BODY')
   })
 })
 
@@ -305,17 +305,15 @@ describe('applied.* (A1)', () => {
     expect(jobs.map((j) => j.jobTitle)).toEqual(['B', 'A'])
   })
 
-  it('facts.extract runs through the structured-task runner on claude-opus-5-5 with the 240s budget, never the writer', async () => {
-    codexComplete.mockResolvedValueOnce({ email: 'k@x.com' })
+  it('facts.extract runs one fact extraction on claude-opus-5-5 with the 240s budget, and no other call', async () => {
+    queue('factsExtract', { reply: { email: 'k@x.com' } })
     const r = await handleRequest(deps, { requestId: 'f1', method: 'facts.extract', params: { cvText: 'CV text' } })
     expect(r.ok).toBe(true)
-    expect(codexComplete).toHaveBeenCalledTimes(1)
-    expect(codexComplete.mock.calls[0]![2]).toEqual({ model: 'claude-opus-5-5', timeoutMs: 240_000, retryTransient: false })
-    expect(complete).not.toHaveBeenCalled()
+    expect(provider.calls.map((c) => [c.task, c.model, c.timeoutMs])).toEqual([['factsExtract', 'claude-opus-5-5', 240_000]])
   })
 
-  it('resolve.mapping maps through the structured-task runner on claude-opus-5-5 with the 240s budget, not the writer', async () => {
-    codexComplete.mockResolvedValueOnce([{ ref: '0:1', decision: 'custom', knownKey: null, answerId: null }])
+  it('resolve.mapping runs one Mapping on claude-opus-5-5 with the 240s budget, and no other call', async () => {
+    queue('mapping', { reply: [{ ref: '0:1', decision: 'custom', knownKey: null, answerId: null }] })
     const r = await handleRequest(deps, {
       requestId: 'r1', method: 'resolve.mapping',
       params: {
@@ -329,13 +327,11 @@ describe('applied.* (A1)', () => {
       },
     })
     expect(r.ok).toBe(true)
-    expect(codexComplete).toHaveBeenCalledTimes(1)
-    expect(codexComplete.mock.calls[0]![2]).toEqual({ model: 'claude-opus-5-5', timeoutMs: 240_000, retryTransient: false })
-    expect(complete).not.toHaveBeenCalled()
+    expect(provider.calls.map((c) => [c.task, c.model, c.timeoutMs])).toEqual([['mapping', 'claude-opus-5-5', 240_000]])
   })
 
-  it('a codex not_authed on facts.extract surfaces as the not_authed host error', async () => {
-    codexComplete.mockRejectedValueOnce(new CodexError('not_authed', 'codex CLI is not logged in'))
+  it('a not_authed on facts.extract surfaces as the not_authed host error', async () => {
+    queue('factsExtract', { error: 'not_authed', message: 'codex CLI is not logged in' })
     const r = await handleRequest(deps, { requestId: 'f2', method: 'facts.extract', params: { cvText: 'CV' } })
     expect(r.ok).toBe(false)
     expect(r.ok === false && r.error.kind).toBe('not_authed')
@@ -434,7 +430,7 @@ describe('the Scan\'s ATS on a Resolution request (spec #41)', () => {
   })
 
   it('names the ATS on the Mapping request\'s log line too', async () => {
-    codexComplete.mockResolvedValueOnce([{ ref: '0:0', decision: 'custom', knownKey: null, answerId: null }])
+    queue('mapping', { reply: [{ ref: '0:0', decision: 'custom', knownKey: null, answerId: null }] })
     const r = await handleRequest(deps, HostRequestSchema.parse({ requestId: crypto.randomUUID(), method: 'resolve.mapping', params: { ...params, ats: 'lever' } }))
     expect(r.ok).toBe(true)
     expect(vi.mocked(log).mock.calls.filter((c) => c[1] === 'resolve.mapping'))
@@ -443,22 +439,14 @@ describe('the Scan\'s ATS on a Resolution request (spec #41)', () => {
 })
 
 describe('every AI call names its Task (spec #120)', () => {
-  /** An AI caller that records the Task of each call and answers in its shape. */
-  function recordingAi(): { ai: HandlerDeps['ai']; tasks: string[] } {
-    const tasks: string[] = []
-    const replies: Record<string, unknown> = {
-      factsExtract: {}, mapping: [], optionPick: { position: null }, applyAddressPick: { position: null },
-      generate: { draft: 'A Draft.' }, reviewDraft: { draft: 'A Draft.', unsupported: [] },
-      applicationEmail: { subject: 'Application', body: 'Hello.', links: [] }, applicationEmailCheck: { draft: 'Hello.', unsupported: [] },
-    }
-    const ai: HandlerDeps['ai'] = {
-      call: async (task, _prompt, schema) => {
-        tasks.push(task)
-        return { value: schema.parse(replies[task]), model: 'm', usage: { input: null, cached: null, output: null }, durationMs: 0 }
-      },
-    }
-    return { ai, tasks }
-  }
+  /** Every Task answered in its shape. */
+  const answeringEveryTask = () => scriptedProvider({
+    tasks: {
+      factsExtract: { reply: {} }, mapping: { reply: [] }, optionPick: { reply: { position: null } }, applyAddressPick: { reply: { position: null } },
+      generate: { reply: { draft: 'A Draft.' } }, reviewDraft: { reply: { draft: 'A Draft.', unsupported: [] } },
+      applicationEmail: { reply: { subject: 'Application', body: 'Hello.', links: [] } }, applicationEmailCheck: { reply: { draft: 'Hello.', unsupported: [] } },
+    },
+  })
 
   const field = {
     frameId: 0, fid: 1, epoch: 5, label: 'Describe a hard bug you fixed.', name: null,
@@ -478,10 +466,10 @@ describe('every AI call names its Task (spec #120)', () => {
 
   for (const [method, params, expected] of REQUESTS) {
     it(`${method} calls ${expected.join(' then ')}`, async () => {
-      const { ai, tasks } = recordingAi()
-      const r = await handleRequest({ ...deps, ai }, HostRequestSchema.parse({ requestId: crypto.randomUUID(), method, params }))
+      const every = answeringEveryTask()
+      const r = await handleRequest({ ...deps, ai: aiOn(every) }, HostRequestSchema.parse({ requestId: crypto.randomUUID(), method, params }))
       expect(r.ok).toBe(true)
-      expect(tasks).toEqual(expected)
+      expect(every.calls.map((c) => c.task)).toEqual(expected)
     })
   }
 })

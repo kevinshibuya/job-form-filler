@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { HostErrorKind, Task } from '@jff/shared'
+import { HOST_ERROR_KINDS, type HostErrorKind, type Task } from '@jff/shared'
 
 /**
  * The Provider driver (spec #120): the one interface the Native host uses to
@@ -105,9 +105,25 @@ export class AiCallError extends Error {
   }
 }
 
+/**
+ * A driver's failure as an AiCallError. Matched by its name and kind as well
+ * as by its class, so a test driver written as a plain module (host/testing)
+ * can throw one without importing this file, as a MailError is matched.
+ * Anything else is null.
+ */
+export function asAiCallError(e: unknown): AiCallError | null {
+  if (e instanceof AiCallError) return e
+  if (!(e instanceof Error) || e.name !== 'AiCallError') return null
+  const { kind, usage, task } = e as { kind?: unknown; usage?: Partial<Usage>; task?: Task | null }
+  if (typeof kind !== 'string' || !(HOST_ERROR_KINDS as readonly string[]).includes(kind)) return null
+  const known: Usage = { input: usage?.input ?? null, cached: usage?.cached ?? null, output: usage?.output ?? null }
+  return new AiCallError(kind as HostErrorKind, e.message, known, task ?? null)
+}
+
 /** The two failures one more attempt may cure. */
-export function isTransient(e: unknown): e is AiCallError {
-  return e instanceof AiCallError && (e.kind === 'timeout' || e.kind === 'process')
+export function isTransient(e: unknown): boolean {
+  const err = asAiCallError(e)
+  return err !== null && (err.kind === 'timeout' || err.kind === 'process')
 }
 
 const WindowsSchema = z.array(LimitWindowSchema)
