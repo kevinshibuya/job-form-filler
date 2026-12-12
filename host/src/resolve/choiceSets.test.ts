@@ -1,42 +1,38 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach } from 'vitest'
 import type Database from 'better-sqlite3'
 import { optionSetValue, type EnumField, type FieldHandle, type Resolution } from '@jff/shared'
 import { openDb, setAnswerBank, setProfile, upsertAnswer } from '../db/repos.js'
 import { handleRequest, type HandlerDeps } from '../handlers.js'
-import { aiFromRunners } from '../testing/runnerRegistry.js'
-import type { ClaudeRunner } from '../llm/claudeCli.js'
-import type { CodexRunner } from '../llm/codexCli.js'
-import { resolveModels } from '../llm/models.js'
+import { aiOn, scriptedProvider, type FakeProvider } from '../testing/fakeAi.js'
 import { normalizeQuestion } from './normalize.js'
 
 // A checkbox group answered from a Saved answer that holds a set of Option
 // labels. Requests go through the host's request handler with a real in-memory
-// database and a fake Mapping runner; what is asserted is what the panel would
+// database and the scripted fake Provider; what is asserted is what the panel would
 // receive.
 
 type Decision = { decision: 'known_key' | 'reuse_answer' | 'custom'; knownKey?: string; answerId?: number }
 
 let db: Database.Database
 let deps: HandlerDeps
-let mapping: ReturnType<typeof vi.fn>
-let claude: ReturnType<typeof vi.fn>
+let provider: FakeProvider
 let decide: (ref: string) => Decision
 
 beforeEach(() => {
   db = openDb(':memory:')
   setProfile(db, { fullName: 'Ada Lovelace', email: 'ada@example.com', phone: '+15550100' })
   decide = () => ({ decision: 'custom' })
-  mapping = vi.fn(async (prompt: string) => {
+  const mapping = (prompt: string) => {
     const refs = [...prompt.matchAll(/^- ref=(\S+)/gm)].map((m) => m[1]!)
     return refs.map((ref) => {
       const d = decide(ref)
       return { ref, decision: d.decision, knownKey: d.knownKey ?? null, answerId: d.answerId ?? null }
     })
-  })
-  claude = vi.fn(async () => { throw new Error('claude is not part of Resolution') })
+  }
+  provider = scriptedProvider({ tasks: { mapping: ({ prompt }) => ({ reply: mapping(prompt) }) } })
   deps = {
     db,
-    ai: aiFromRunners({ runner: { complete: claude } as unknown as ClaudeRunner, codex: { complete: mapping } as unknown as CodexRunner, models: resolveModels({}) }),
+    ai: aiOn(provider),
     config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt', models: {} },
     selfCheckFn: async () => { throw new Error('not used') },
   }
@@ -75,7 +71,7 @@ async function mapped(f: EnumField): Promise<Resolution> {
   return (await send<{ resolutions: Resolution[] }>('resolve.mapping', [f])).resolutions[0]!
 }
 
-const modelCalls = (): number => mapping.mock.calls.length + claude.mock.calls.length
+const modelCalls = (): number => provider.calls.length
 
 function save(question: string, answer: string, reusability: 'reusable' | 'company_specific' = 'reusable'): number {
   return upsertAnswer(db, {
@@ -193,10 +189,10 @@ describe('pronouns', () => {
   it('stored pronouns with no equal Option leave the group to Mapping, which ends Needs input when it finds nothing', async () => {
     const f = group('Pronouns', ['He/him', 'They/them', 'Prefer not to say'])
     expect(await first(f)).toBe(PENDING)
-    expect(mapping).not.toHaveBeenCalled()
+    expect(provider.callsOf('mapping')).toEqual([])
     // The row names the pronouns key, so an Option accepted for it is learned (ticket #35).
     expect(await mapped(f)).toMatchObject({ tier: 'needs_input', key: 'pronouns', value: null })
-    expect(mapping).toHaveBeenCalledTimes(1)
+    expect(provider.callsOf('mapping')).toHaveLength(1)
   })
 
   it('with no equal Option, an exact Saved answer on the question still answers the group', async () => {

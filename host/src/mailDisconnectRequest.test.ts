@@ -3,10 +3,7 @@ import type Database from 'better-sqlite3'
 import type { HostResponse, MailDisconnectResult, MailStatus } from '@jff/shared'
 import { getMailAccount, openDb } from './db/repos.js'
 import { handleRaw, type HandlerDeps } from './handlers.js'
-import { aiFromRunners } from './testing/runnerRegistry.js'
-import type { ClaudeRunner } from './llm/claudeCli.js'
-import type { CodexRunner } from './llm/codexCli.js'
-import { resolveModels } from './llm/models.js'
+import { aiOn, scriptedProvider } from './testing/fakeAi.js'
 import { log } from './log.js'
 import { MailError } from './mail/account.js'
 import { createGmailDriver } from './mail/gmail.js'
@@ -40,10 +37,9 @@ beforeEach(() => {
   db = openDb(':memory:')
   secrets = createFakeSecretStore()
   driver = createFakeMailDriver()
-  const unused = { complete: vi.fn(async () => { throw new Error('no model call here') }) }
   deps = {
     db,
-    ai: aiFromRunners({ runner: unused as unknown as ClaudeRunner, codex: unused as unknown as CodexRunner, models: resolveModels({}) }),
+    ai: aiOn(scriptedProvider()),
     config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt', models: {} },
     selfCheckFn: async () => { throw new Error('not used') },
     mail: createMailRequests({ driver, secrets, now: () => NOW, timeout: () => new Promise<void>(() => {}) }),

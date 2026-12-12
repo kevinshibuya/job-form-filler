@@ -10,8 +10,8 @@ it from stored answers, and draft the free-text ones under human review.
   bundle, so grepping for it proves nothing.
 - The Native host has the same proof: after `npm run build`,
   `grep -rl 'jffFakeMail' host/dist | wc -l` must print 0. The fake Mail account
-  driver, the fake secret store and the browser test's host entry live in
-  `host/testing/jffFakeMail/`. tsc does not bundle, so the marker is that
+  driver, the fake secret store, the scripted fake Provider and the browser
+  test's host entry live in `host/testing/jffFakeMail/`. tsc does not bundle, so the marker is that
   directory's name: an import of a fake from `host/src` carries the path, and the
   marker with it, into `host/dist`. Keep test-only host modules in that directory.
 - `npm run smoke` and `npm run verify` drive a real Chrome with the unpacked

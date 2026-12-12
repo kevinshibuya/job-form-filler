@@ -1,19 +1,16 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { yesNoCandidates, type EnumField, type FieldHandle, type Resolution, type WidgetKind } from '@jff/shared'
 import type Database from 'better-sqlite3'
 import { getAnswerBank, openDb, setAnswerBank, setProfile } from '../db/repos.js'
 import { handleRequest, type HandlerDeps } from '../handlers.js'
-import { aiFromRunners } from '../testing/runnerRegistry.js'
-import type { ClaudeRunner } from '../llm/claudeCli.js'
-import type { CodexRunner } from '../llm/codexCli.js'
-import { resolveModels } from '../llm/models.js'
+import { aiOn, scriptedProvider, type FakeProvider } from '../testing/fakeAi.js'
 
 // Ticket #29: work authorization is the list of countries where the user may
 // work, and authorization, sponsorship and residence questions are answered
 // for the country they name. Every test goes through the host's request
-// handler with a real in-memory database and a fake Mapping runner (spec #6,
+// handler with a real in-memory database and the scripted fake Provider (spec #6,
 // testing decision 2). The persona is Ada Lovelace; the countries are not the
 // maintainer's.
 
@@ -23,9 +20,8 @@ const PT_DE = '["de","pt"]'
 
 let db: Database.Database
 let deps: HandlerDeps
-let mapping: ReturnType<typeof vi.fn>
+let provider: FakeProvider
 let decide: (ref: string) => Decision
-let generationPrompts: string[]
 
 beforeEach(() => {
   db = openDb(':memory:')
@@ -35,21 +31,21 @@ beforeEach(() => {
   })
   setAnswerBank(db, { workAuth: PT_DE })
   decide = () => ({ decision: 'custom' })
-  generationPrompts = []
-  mapping = vi.fn(async (prompt: string) =>
+  const mapping = (prompt: string) =>
     [...prompt.matchAll(/^- ref=(\S+)/gm)].map((m) => {
       const d = decide(m[1]!)
       return { ref: m[1]!, decision: d.decision, knownKey: d.knownKey ?? null, answerId: null }
-    }))
-  const claude = {
-    complete: vi.fn(async (prompt: string) => {
-      generationPrompts.push(prompt)
-      return { draft: 'A draft.' }
-    }),
-  }
+    })
+  provider = scriptedProvider({
+    tasks: {
+      mapping: ({ prompt }) => ({ reply: mapping(prompt) }),
+      generate: { reply: { draft: 'A draft.' } },
+      reviewDraft: { reply: { draft: 'A draft.', unsupported: [] } },
+    },
+  })
   deps = {
     db,
-    ai: aiFromRunners({ runner: claude as unknown as ClaudeRunner, codex: { complete: mapping } as unknown as CodexRunner, models: resolveModels({}) }),
+    ai: aiOn(provider),
     config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt', models: {} },
     selfCheckFn: async () => { throw new Error('not used') },
   }
@@ -206,7 +202,7 @@ describe('residence, from my own country', () => {
     // Mapping never sees it either.
     const [again] = await mapped(fixtureQuestion())
     expect(again).toMatchObject({ tier: 'auto', key: 'country', value: 'No' })
-    expect(mapping).not.toHaveBeenCalled()
+    expect(provider.callsOf('mapping')).toEqual([])
   })
 
   it('yes when my country is among the named ones, in both languages and on a text box', async () => {
@@ -309,7 +305,8 @@ describe('the Profile summary handed to Generation', () => {
       params: { handle: { frameId: 0, fid: 1, epoch: 7 }, questionRaw: 'Why Acme?', jobText: 'Engineer wanted.', company: 'Acme' },
     })
     expect(r.ok).toBe(true)
-    expect(generationPrompts[0]).toContain('workAuth: Germany, Portugal')
-    expect(generationPrompts[0]).not.toContain(PT_DE)
+    const prompt = provider.callsOf('generate')[0]!.prompt
+    expect(prompt).toContain('workAuth: Germany, Portugal')
+    expect(prompt).not.toContain(PT_DE)
   })
 })

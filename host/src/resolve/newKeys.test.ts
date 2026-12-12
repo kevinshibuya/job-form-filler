@@ -1,23 +1,20 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach } from 'vitest'
 import type Database from 'better-sqlite3'
 import type { EnumField, FieldHandle, Resolution, WidgetKind } from '@jff/shared'
 import { openDb, setProfile } from '../db/repos.js'
 import { handleRequest, type HandlerDeps } from '../handlers.js'
-import { aiFromRunners } from '../testing/runnerRegistry.js'
-import type { ClaudeRunner } from '../llm/claudeCli.js'
-import type { CodexRunner } from '../llm/codexCli.js'
-import { resolveModels } from '../llm/models.js'
+import { aiOn, scriptedProvider, type FakeProvider } from '../testing/fakeAi.js'
 
 // Ticket #25: city, region, country, current company and current title. Every
 // test sends the Resolution requests through the host's request handler with a
-// real in-memory database and a fake Mapping runner, and asserts what the panel
+// real in-memory database and the scripted fake Provider, and asserts what the panel
 // would receive. The persona is Ada Lovelace; her country is not the maintainer's.
 
 type Decision = { decision: 'known_key' | 'reuse_answer' | 'custom'; knownKey?: string; answerId?: number }
 
 let db: Database.Database
 let deps: HandlerDeps
-let mapping: ReturnType<typeof vi.fn>
+let provider: FakeProvider
 let decide: (ref: string) => Decision
 
 const ADA = {
@@ -30,17 +27,17 @@ beforeEach(() => {
   db = openDb(':memory:')
   setProfile(db, ADA)
   decide = () => ({ decision: 'custom' })
-  mapping = vi.fn(async (prompt: string) => {
+  const mapping = (prompt: string) => {
     const refs = [...prompt.matchAll(/^- ref=(\S+)/gm)].map((m) => m[1]!)
     return refs.map((ref) => {
       const d = decide(ref)
       return { ref, decision: d.decision, knownKey: d.knownKey ?? null, answerId: d.answerId ?? null }
     })
-  })
-  const unused = { complete: vi.fn(async () => { throw new Error('claude is not part of Resolution') }) }
+  }
+  provider = scriptedProvider({ tasks: { mapping: ({ prompt }) => ({ reply: mapping(prompt) }) } })
   deps = {
     db,
-    ai: aiFromRunners({ runner: unused as unknown as ClaudeRunner, codex: { complete: mapping } as unknown as CodexRunner, models: resolveModels({}) }),
+    ai: aiOn(provider),
     config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt', models: {} },
     selfCheckFn: async () => { throw new Error('not used') },
   }
@@ -87,7 +84,7 @@ describe('a Country dropdown', () => {
   it('resolves to country in resolve.first with no model call, its Options known at Scan', async () => {
     const [r] = await first(field('Country', 'select', { options: COUNTRIES }))
     expect(r).toMatchObject({ tier: 'auto', source: 'profile', key: 'country', value: 'United Kingdom' })
-    expect(mapping).not.toHaveBeenCalled()
+    expect(provider.callsOf('mapping')).toEqual([])
   })
 
   it('resolves to country with its Options unknown at Scan', async () => {
@@ -95,7 +92,7 @@ describe('a Country dropdown', () => {
       const [r] = await first(field('Country of residence *', kind))
       expect(r).toMatchObject({ tier: 'auto', key: 'country', value: 'United Kingdom' })
     }
-    expect(mapping).not.toHaveBeenCalled()
+    expect(provider.callsOf('mapping')).toEqual([])
   })
 
   it('sends the stored text even when no Option spells it the same way', async () => {
@@ -108,7 +105,7 @@ describe('a Country dropdown', () => {
     setProfile(db, { country: '' })
     const [r] = await first(field('Country', 'select', { options: COUNTRIES }))
     expect(r).toMatchObject({ tier: 'needs_input', key: 'country', value: null })
-    expect(mapping).not.toHaveBeenCalled()
+    expect(provider.callsOf('mapping')).toEqual([])
   })
 
   it('never receives the location line when Mapping names location for it', async () => {
@@ -179,7 +176,7 @@ describe('current company and current title', () => {
   ])('a text box labelled %s resolves to %s with no model call', async (label, key, value) => {
     const [r] = await first(field(label, 'text'))
     expect(r).toMatchObject({ tier: 'auto', source: 'profile', key, value })
-    expect(mapping).not.toHaveBeenCalled()
+    expect(provider.callsOf('mapping')).toEqual([])
   })
 
   it('a current company or title answers no choice Control', async () => {
@@ -237,7 +234,7 @@ describe('Mapping and the twenty-three keys', () => {
       ['proposed', 'currentCompany', ADA.currentCompany],
       ['proposed', 'currentTitle', ADA.currentTitle],
     ])
-    const prompt = mapping.mock.calls[0]![0] as string
+    const prompt = provider.callsOf('mapping')[0]!.prompt
     for (const k of keys) expect(prompt).toContain(k)
   })
 

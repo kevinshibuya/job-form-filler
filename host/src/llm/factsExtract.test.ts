@@ -1,7 +1,6 @@
-import { describe, it, expect, vi } from 'vitest'
-import { aiFromRunners } from '../testing/runnerRegistry.js'
+import { describe, it, expect } from 'vitest'
+import { aiOn, scriptedProvider } from '../testing/fakeAi.js'
 import { resolveModels } from './models.js'
-import type { CodexRunner } from './codexCli.js'
 import { buildFactsExtractPrompt, runFactsExtract } from './factsExtract.js'
 
 describe('buildFactsExtractPrompt', () => {
@@ -21,10 +20,8 @@ describe('buildFactsExtractPrompt', () => {
 
 describe('runFactsExtract', () => {
   it('returns only known keys with non-empty trimmed values', async () => {
-    const runner = {
-      complete: vi.fn(async () => ({ email: 'k@x.com', salary: ' R$ 18k ', github: '', ssn: '123' })),
-    } as unknown as CodexRunner
-    await expect(runFactsExtract(aiFromRunners({ runner: runner, codex: runner, models: resolveModels({ factsExtract: 'gpt-5.6-sol' }) }), 'CV')).resolves.toEqual({ email: 'k@x.com', salary: 'R$ 18k' })
+    const provider = scriptedProvider({ tasks: { factsExtract: { reply: { email: 'k@x.com', salary: ' R$ 18k ', github: '', ssn: '123' } } } })
+    await expect(runFactsExtract(aiOn(provider, { models: resolveModels({ factsExtract: 'gpt-5.6-sol' }) }), 'CV')).resolves.toEqual({ email: 'k@x.com', salary: 'R$ 18k' })
   })
 })
 
@@ -36,13 +33,17 @@ describe('the five new Known keys', () => {
   })
 
   it('returns Values for the five keys when the Resume text holds them, and still drops a key outside the set', async () => {
-    const runner = {
-      complete: vi.fn(async () => ({
-        fullName: 'Ada Lovelace', location: 'London, UK', city: 'London', region: 'Greater London', country: 'United Kingdom',
-        currentCompany: ' Analytical Engines Ltd ', currentTitle: 'Mathematician', nationality: 'British',
-      })),
-    } as unknown as CodexRunner
-    await expect(runFactsExtract(aiFromRunners({ runner: runner, codex: runner, models: resolveModels({ factsExtract: 'gpt-6.1-sol' }) }), 'Ada Lovelace, Mathematician at Analytical Engines Ltd, London, United Kingdom'))
+    const provider = scriptedProvider({
+      tasks: {
+        factsExtract: {
+          reply: {
+            fullName: 'Ada Lovelace', location: 'London, UK', city: 'London', region: 'Greater London', country: 'United Kingdom',
+            currentCompany: ' Analytical Engines Ltd ', currentTitle: 'Mathematician', nationality: 'British',
+          },
+        },
+      },
+    })
+    await expect(runFactsExtract(aiOn(provider, { models: resolveModels({ factsExtract: 'gpt-6.1-sol' }) }), 'Ada Lovelace, Mathematician at Analytical Engines Ltd, London, United Kingdom'))
       .resolves.toEqual({
         fullName: 'Ada Lovelace', location: 'London, UK', city: 'London', region: 'Greater London', country: 'United Kingdom',
         currentCompany: 'Analytical Engines Ltd', currentTitle: 'Mathematician',

@@ -1,7 +1,7 @@
 import type { z } from 'zod'
 import type { Task } from '@jff/shared'
 import type { ResolvedModels } from '../llm/models.js'
-import { AiCallError, isTransient, type ProviderDriver, type ProviderKind, type Usage } from './driver.js'
+import { AiCallError, asAiCallError, isTransient, type ProviderDriver, type ProviderKind, type Usage } from './driver.js'
 
 /** What a call site may add to a Task, a prompt and a reply schema. */
 export interface AiCallContext {
@@ -78,7 +78,8 @@ export function createAiCaller(deps: AiCallerDeps): AiCaller {
             await sleep(RETRY_WAIT_MS)
             continue
           }
-          throw e instanceof AiCallError ? new AiCallError(e.kind, e.message, e.usage, task) : e
+          const err = asAiCallError(e)
+          throw err === null ? e : new AiCallError(err.kind, err.message, err.usage, task)
         }
       }
     },

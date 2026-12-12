@@ -7,10 +7,7 @@ import type { AppliedTexts, HostResponse, KeptProseAnswer } from '@jff/shared'
 import { listKeptProseAnswers, markApplied, openDb } from './db/repos.js'
 import { MIGRATIONS } from './db/migrations.js'
 import { handleRaw, type HandlerDeps } from './handlers.js'
-import { aiFromRunners } from './testing/runnerRegistry.js'
-import type { ClaudeRunner } from './llm/claudeCli.js'
-import type { CodexRunner } from './llm/codexCli.js'
-import { resolveModels } from './llm/models.js'
+import { aiOn, scriptedProvider } from './testing/fakeAi.js'
 
 // The host log is a file under the real home directory: no test writes to it.
 vi.mock('./log.js', () => ({ log: vi.fn() }))
@@ -30,7 +27,7 @@ beforeEach(() => {
   db = openDb(':memory:')
   deps = {
     db,
-    ai: aiFromRunners({ runner: { complete: vi.fn() } as unknown as ClaudeRunner, codex: { complete: vi.fn() } as unknown as CodexRunner, models: resolveModels({}) }),
+    ai: aiOn(scriptedProvider()),
     config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt', models: {} },
     selfCheckFn: async () => { throw new Error('not used') },
   }

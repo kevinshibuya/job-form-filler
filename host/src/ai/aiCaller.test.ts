@@ -116,6 +116,26 @@ describe('the retry of a transient failure', () => {
     }
   })
 
+  it('a driver failure matched by its name and kind, as a plain-module driver throws it, is retried and surfaces as an AiCallError with its Task and Usage', async () => {
+    const plain = (kind: string) => Object.assign(new Error(`plain ${kind}`), { name: 'AiCallError', kind, usage: { input: 3, cached: null, output: 1 } })
+    const claude = scriptedDriver('claude')
+    claude.driver.run = vi.fn(async () => { throw plain('timeout') })
+    const ai = createAiCaller({ drivers: { claude: claude.driver, codex: scriptedDriver('codex').driver }, models: resolveModels({}), sleep: async () => {} })
+    const err = await ai.call('mapping', 'p', ANY).catch((e: unknown) => e)
+    expect(claude.driver.run).toHaveBeenCalledTimes(2)
+    expect(err).toBeInstanceOf(AiCallError)
+    expect(err).toMatchObject({ kind: 'timeout', message: 'plain timeout', task: 'mapping', usage: { input: 3, cached: null, output: 1 } })
+  })
+
+  it('an error named AiCallError with a kind that is not one is passed through as it is', async () => {
+    const odd = Object.assign(new Error('odd'), { name: 'AiCallError', kind: 'nonsense' })
+    const claude = scriptedDriver('claude')
+    claude.driver.run = vi.fn(async () => { throw odd })
+    const ai = createAiCaller({ drivers: { claude: claude.driver, codex: scriptedDriver('codex').driver }, models: resolveModels({}), sleep: async () => {} })
+    await expect(ai.call('mapping', 'p', ANY)).rejects.toBe(odd)
+    expect(claude.driver.run).toHaveBeenCalledTimes(1)
+  })
+
   it('an error that is not a driver failure is passed through and not retried', async () => {
     const claude = scriptedDriver('claude')
     claude.driver.run = vi.fn(async () => { throw new Error('boom') })
