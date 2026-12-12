@@ -30,6 +30,7 @@ import { ScanStatus, type ScanCounts, type ScanUiState } from './ScanStatus'
 import { buildSaveItems, mergeStoredSnapshots, type StoredSnapshot } from './save'
 import { createNavSignals, NAV_FALLBACK_DEDUPE_MS, type NavEvent } from './navSignals'
 import { openPanelTabIds } from './openPanels'
+import { createSessionRecorder } from './sessionRecord'
 import { createSessionStore, draftGaps, keptProseAnswers, mergeMapping, newSession, projectAnswers, rememberAnswer, SESSION_SAVE_DEBOUNCE_MS, settleWaiting, type Session, type SessionStore } from './sessions'
 import { placeOf, registrableDomain, sameApplication } from './site'
 import { detectSubmission } from './submission'
@@ -416,6 +417,19 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
     })
   }
   const store = storeRef.current
+
+  /** The Session's record at the Native host (spec #120): sent at the start
+   *  and whenever what it holds changes, from every write of this panel's
+   *  store. No port yet: the record waits for the next write. */
+  const recorderRef = useRef<ReturnType<typeof createSessionRecorder> | null>(null)
+  if (recorderRef.current === null) {
+    recorderRef.current = createSessionRecorder(async (params) => {
+      const port = portRef.current
+      if (port === null) return false
+      return (await port.request('session.record', params)).ok
+    })
+  }
+  const recorder = recorderRef.current
 
   /** Panel-wide, strictly increasing. Starts at 1 so it never collides with
    *  `promptDismissedGen`'s -1 sentinel. */
@@ -907,6 +921,10 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
     lastOutcomeRef.current = written.lastOutcome
     setScanStatus(written.lastOutcome)
   }), [])
+
+  // Every row this panel writes is a Session as it now stands; the recorder
+  // sends its record when that record changed.
+  useEffect(() => store.onWrite((_tabId, written) => { recorder.observe(written) }), [])
 
   useEffect(() => () => { mountedRef.current = false }, [])
 
@@ -2256,6 +2274,8 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
         ...(s.mailHandover === null
           ? { channel: 'form', proseAnswers: keptProseAnswers(s) }
           : { channel: 'email', email: s.mailHandover }),
+        // The mark ends this Session as applied, in the same transaction.
+        sessionId: s.id,
       })
       if (!r.ok) { setHostError(hostErrorText(r.error)); return }
       await endSession(target)
@@ -2323,6 +2343,7 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
         // have gone out while the panel was gone.
         resend: abandonAttempt !== null || (s.revisitPassed && !s.sendIssued),
         abandonAttempt,
+        sessionId: s.id,
       }
       const requestId = crypto.randomUUID()
       setSendUnknown(null)
@@ -2395,6 +2416,7 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
         aiDrafted: email.aiDrafted,
         edited: email.edited,
         model: email.model,
+        sessionId: s.id,
       }
       const r = await port.request('mail.send.arrived', params)
       if (!r.ok) { setArrivedError(r.error.message.trim() === '' ? ERROR_COPY[r.error.kind] : r.error.message); return }
@@ -2412,6 +2434,9 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
   const onDiscard = async (): Promise<void> => {
     const s = sessionRef.current
     if (s === null) return
+    // The Native host records the Session as discarded (spec #120). A
+    // discard it never heard of leaves the Session with no end: abandoned.
+    void portRef.current?.request('session.discard', { id: s.id }).catch(swallow)
     await endSession(s.tabId)
   }
 

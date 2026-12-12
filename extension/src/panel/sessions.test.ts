@@ -1022,3 +1022,44 @@ describe('An answer on a row that offers Generation is stamped with its kind (ti
     ])
   })
 })
+
+describe('a Session has a durable id (spec #120)', () => {
+  it('gives each new Session its own id, kept across a round trip through storage', async () => {
+    const a = newSession(7, 'https://jobs.acme.com/apply')
+    const b = newSession(7, 'https://jobs.acme.com/apply')
+    expect(a.id).toMatch(/^[0-9a-f-]{36}$/)
+    expect(b.id).not.toBe(a.id)
+    const { area } = fakeArea()
+    const store = createSessionStore(area, 0)
+    store.save(a)
+    await store.flush()
+    expect((await store.load(7))?.id).toBe(a.id)
+  })
+
+  it('keeps the id through a parked detour, a projected re-Scan and a settled wait', () => {
+    const s = newSession(7, 'https://jobs.acme.com/apply')
+    const parked = { ...s, parked: true }
+    const home = { ...parked, parked: false }
+    const rescanned = projectAnswers(home, [field(0)], [], {})
+    expect(s.id).toMatch(/^[0-9a-f-]{36}$/)
+    expect(rescanned.id).toBe(s.id)
+    expect(settleWaiting({ ...rescanned, waiting: ['0:0'] }, 'lost').id).toBe(s.id)
+  })
+
+  it('gives a stored Session without an id one when it is loaded, and the next load returns the same id', async () => {
+    const { rows, area } = fakeArea()
+    const { id: _none, ...old } = newSession(7, 'https://jobs.acme.com/apply')
+    rows[sessionKey(7)] = old
+    const first = await createSessionStore(area, 0).load(7)
+    expect(first?.id).toMatch(/^[0-9a-f-]{36}$/)
+    expect((rows[sessionKey(7)] as Session).id).toBe(first!.id)
+    // Another panel's store reads the same storage.
+    expect((await createSessionStore(area, 0).load(7))?.id).toBe(first!.id)
+    expect((await createSessionStore(area, 0).load(7))?.tabId).toBe(7)
+  })
+
+  it('drops a stored row whose id is not text', () => {
+    expect(parseStoredSession({ ...newSession(7, 'https://jobs.acme.com/apply'), id: 42 })).toBeNull()
+    expect(parseStoredSession({ ...newSession(7, 'https://jobs.acme.com/apply'), id: '' })).toBeNull()
+  })
+})

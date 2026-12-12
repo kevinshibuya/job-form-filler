@@ -113,6 +113,7 @@ describe('"outcome unknown"', () => {
       aiDrafted: true,
       edited: true,
       model: host.mailSends[0]!.model,
+      sessionId: host.mailSends[0]!.sessionId,
     })
     await waitFor(() => { expect(sessionRow()).toBeUndefined() })
     await waitFor(() => { expect(document.querySelector('[data-jff-applied]')?.textContent).toMatch(/Marked as applied/) })

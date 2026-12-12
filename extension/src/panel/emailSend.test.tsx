@@ -163,6 +163,7 @@ describe('one click', () => {
       model: draftReply({ jobText: JOB_TEXT, company: null, title: null, pageSubject: null }).model,
       resend: false,
       abandonAttempt: null,
+      sessionId: expect.any(String),
     })
   }, 20_000)
 
