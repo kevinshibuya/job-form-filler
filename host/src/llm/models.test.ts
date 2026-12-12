@@ -12,8 +12,6 @@ describe('DEFAULT_MODELS', () => {
       applicationEmailCheck: 'claude-opus-5-5',
       generate: 'claude-opus-5-5',
       reviewDraft: 'claude-opus-5-5',
-      claudeAuthProbe: 'claude-opus-5-5',
-      codexAuthProbe: 'gpt-6-luna',
     })
   })
 

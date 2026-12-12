@@ -6,7 +6,9 @@ import type Database from 'better-sqlite3'
 import type { ApplyAddressPickParams, HostRequest, HostResponse } from '@jff/shared'
 import { openDb, setProfile } from './db/repos.js'
 import { handleRaw, handleRequest, type HandlerDeps } from './handlers.js'
-import { CodexError } from './llm/codexCli.js'
+import { aiFromRunners } from './testing/runnerRegistry.js'
+import type { ClaudeRunner } from './llm/claudeCli.js'
+import { CodexError, type CodexRunner } from './llm/codexCli.js'
 import { resolveModels } from './llm/models.js'
 
 // Ticket #71 at the Native host's request seam: `applyAddress.pick` goes
@@ -33,9 +35,7 @@ beforeEach(() => {
   setProfile(db, { firstName: 'Ada', lastName: 'Lovelace', email: 'ada@example.com', phone: '+15550100', city: 'Paris' })
   deps = {
     db,
-    runner: { complete: claudeComplete } as unknown as HandlerDeps['runner'],
-    codex: { complete: codexComplete } as unknown as HandlerDeps['codex'],
-    models: resolveModels({}),
+    ai: aiFromRunners({ runner: { complete: claudeComplete } as unknown as ClaudeRunner, codex: { complete: codexComplete } as unknown as CodexRunner, models: resolveModels({}) }),
     config: CONFIG,
     selfCheckFn: async () => { throw new Error('not used') },
   }
@@ -122,7 +122,7 @@ describe('applyAddress.pick', () => {
       process.env.JFF_HOME = home
       const { loadConfig } = await import('./config.js')
       const config = await loadConfig()
-      deps = { ...deps, config, models: resolveModels(config.models) }
+      deps = { ...deps, config, ai: aiFromRunners({ runner: { complete: claudeComplete } as unknown as ClaudeRunner, codex: { complete: codexComplete } as unknown as CodexRunner, models: resolveModels(config.models) }) }
     } finally {
       delete process.env.JFF_HOME
       rmSync(home, { recursive: true, force: true })

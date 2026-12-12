@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { ABOUT_ME_MAX, asksAboutAccommodation, displayValue, isFieldKey, type FieldClass } from '@jff/shared'
-import type { CallOpts, ClaudeRunner } from './claudeCli.js'
+import type { AiCallContext, AiCaller } from '../ai/aiCaller.js'
 import { CAPS, UNTRUSTED_PREAMBLE, fence } from './fence.js'
 
 export interface GenerationInput {
@@ -90,10 +90,12 @@ export const GenerationResponseSchema = z.object({ draft: z.string(), missing: z
 /** The longest gap line a reply carries, in characters. */
 export const MISSING_MAX = 300
 
-/** What the writer returns: the Draft, and the gap it named, null for none. */
+/** What the writer returns: the Draft, the gap it named, null for none, and
+ *  the model that wrote it. */
 export interface GenerationOutput {
   draft: string
   missing: string | null
+  model: string
 }
 
 /**
@@ -223,7 +225,7 @@ export function sanitizeMissing(s: string | null | undefined): string | null {
   return line === '' ? null : line
 }
 
-export async function runGeneration(runner: ClaudeRunner, input: FormAnswerInput, opts: CallOpts): Promise<GenerationOutput> {
-  const out = await runner.complete(buildGenerationPrompt(input), GenerationResponseSchema, opts)
-  return { draft: sanitizeDraft(out.draft), missing: sanitizeMissing(out.missing) }
+export async function runGeneration(ai: AiCaller, input: FormAnswerInput, ctx: AiCallContext = {}): Promise<GenerationOutput> {
+  const { value: out, model } = await ai.call('generate', buildGenerationPrompt(input), GenerationResponseSchema, ctx)
+  return { draft: sanitizeDraft(out.draft), missing: sanitizeMissing(out.missing), model }
 }

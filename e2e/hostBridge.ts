@@ -78,7 +78,7 @@ export async function startHost(
     codexPath: join(FAKE_BIN, 'codex'),
     dbPath: join(home, 'db.sqlite'),
     // The structured tasks go to the CLI their model id belongs to
-    // (routedRunner.ts), and every default is a Claude id now. The fake codex
+    // (host/src/ai/aiCaller.ts), and every default is a Claude id now. The fake codex
     // is the one that scripts these five (the Mapping hold, the rate limit, the
     // Option pick and its log, the Apply address pick, the Draft check), so
     // the suite routes them back to it through the user's own override.

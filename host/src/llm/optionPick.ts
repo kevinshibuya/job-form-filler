@@ -1,6 +1,5 @@
 import { z } from 'zod'
-import type { CallOpts } from './claudeCli.js'
-import type { CodexRunner } from './codexCli.js'
+import type { AiCallContext, AiCaller } from '../ai/aiCaller.js'
 import { CAPS, UNTRUSTED_PREAMBLE, fence } from './fence.js'
 
 /** What the Option pick is shown: the Field's label, the stored Value, the page's Options. */
@@ -52,11 +51,11 @@ export function validateOptionPick(raw: unknown, count: number): number | null {
   return position !== null && position >= 0 && position < count ? position : null
 }
 
-export async function runOptionPick(runner: CodexRunner, input: OptionPickInput, opts: CallOpts): Promise<number | null> {
+export async function runOptionPick(ai: AiCaller, input: OptionPickInput, ctx: AiCallContext = {}): Promise<number | null> {
   const count = Math.min(input.options.length, CAPS.optionsPerField)
   if (count === 0) return null
   // Parsed as `unknown`: validateOptionPick owns every rule, so a reply that
   // fails the schema and one that points outside the Options both answer none.
-  const raw = await runner.complete(buildOptionPickPrompt(input), z.unknown(), opts)
+  const { value: raw } = await ai.call('optionPick', buildOptionPickPrompt(input), z.unknown(), ctx)
   return validateOptionPick(raw, count)
 }

@@ -1,4 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
+import { aiFromRunners } from '../testing/runnerRegistry.js'
+import { resolveModels } from './models.js'
 import type { CodexRunner } from './codexCli.js'
 import { buildOptionPickPrompt, runOptionPick, validateOptionPick } from './optionPick.js'
 
@@ -55,18 +57,18 @@ describe('validateOptionPick', () => {
 describe('runOptionPick', () => {
   it('sends the prompt to the runner under the given model and answers the position', async () => {
     const { runner, complete } = runnerReplying({ position: 0 })
-    expect(await runOptionPick(runner, input, { model: 'gpt-6.1-sol' })).toBe(0)
+    expect(await runOptionPick(aiFromRunners({ runner: runner, codex: runner, models: resolveModels({ optionPick: 'gpt-6.1-sol' }) }), input)).toBe(0)
     expect(complete).toHaveBeenCalledTimes(1)
     expect(complete.mock.calls[0]![2]).toMatchObject({ model: 'gpt-6.1-sol' })
   })
 
   it('answers none for a reply pointing outside the Options', async () => {
     const { runner } = runnerReplying({ position: 7 })
-    expect(await runOptionPick(runner, input, { model: 'm' })).toBeNull()
+    expect(await runOptionPick(aiFromRunners({ runner: runner, codex: runner, models: resolveModels({ optionPick: 'm' }) }), input)).toBeNull()
   })
 
   it('lets a runner failure through, so the caller can say the pick failed', async () => {
     const complete = vi.fn(async () => { throw new Error('boom') })
-    await expect(runOptionPick({ complete } as unknown as CodexRunner, input, { model: 'm' })).rejects.toThrow('boom')
+    await expect(runOptionPick(aiFromRunners({ runner: { complete } as unknown as CodexRunner, codex: { complete } as unknown as CodexRunner, models: resolveModels({ optionPick: 'm' }) }), input)).rejects.toThrow('boom')
   })
 })

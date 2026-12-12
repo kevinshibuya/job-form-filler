@@ -12,8 +12,8 @@ import {
   markApplied, putCachedResponse, saveLearnedMapping, saveSelector, setAboutMe, setAnswerBank,
   setProfile, upsertAnswer,
 } from './db/repos.js'
-import { ClaudeError, type ClaudeRunner } from './llm/claudeCli.js'
-import { CodexError, type CodexRunner } from './llm/codexCli.js'
+import type { AiCaller } from './ai/aiCaller.js'
+import { AiCallError } from './ai/driver.js'
 import { buildProfileSummary, runGeneration, sanitizeDraft, type FormAnswerInput } from './llm/generate.js'
 import { readProjectNotes } from './llm/projects.js'
 import { reviewDraft } from './llm/reviewDraft.js'
@@ -27,7 +27,6 @@ import { learnWording } from './resolve/learnedWordings.js'
 import { detectLanguage, normalizeQuestion } from './resolve/normalize.js'
 import { resolveFirst, resolveMapping, type WaterfallDeps } from './resolve/waterfall.js'
 import { log } from './log.js'
-import type { ResolvedModels } from './llm/models.js'
 import { asMailError } from './mail/account.js'
 import type { MailRequests } from './mail/requests.js'
 
@@ -52,12 +51,9 @@ function shapeFactValues(values: Record<string, string>): Record<string, string>
 
 export interface HandlerDeps {
   db: Database.Database
-  runner: ClaudeRunner
-  /** B2d: the codex reviewer. Failures degrade; it never blocks generation. */
-  codex: CodexRunner
+  /** Every AI call goes through it, naming its Task (spec #120). */
+  ai: AiCaller
   config: HostConfig
-  /** Resolved per-task model ids; every LLM call names one. */
-  models: ResolvedModels
   selfCheckFn: () => Promise<SelfCheck>
   /** Set when the database was refused (a newer version of the tool wrote it):
    *  every request but the Self-check answers this reason and touches nothing,
@@ -72,7 +68,7 @@ export interface HandlerDeps {
 const NEVER_REPLAYED = 'mail.'
 
 const waterfallDeps = (deps: HandlerDeps): WaterfallDeps =>
-  ({ db: deps.db, codex: deps.codex, mappingOpts: { model: deps.models.mapping, timeoutMs: 240_000 } })
+  ({ db: deps.db, ai: deps.ai, mappingTimeoutMs: 240_000 })
 
 const ok = (requestId: string, result: unknown): HostResponse => ({ requestId, ok: true, result })
 const fail = (requestId: string, kind: HostErrorKind, message: string): HostResponse =>
@@ -198,8 +194,7 @@ async function compute(deps: HandlerDeps, req: HostRequest): Promise<HostRespons
         }
         // The reply names the model that wrote the Draft, so the Side panel
         // can keep it beside the text (spec #66).
-        const model = deps.models.generate
-        const { draft, missing } = await runGeneration(deps.runner, input, { model })
+        const { draft, missing, model } = await runGeneration(deps.ai, input)
         // The gap the writer named rides beside the Draft, whatever the Draft
         // check makes of it: the two are independent (spec #98).
         const gap = missing === null ? {} : { missing }
@@ -209,12 +204,12 @@ async function compute(deps: HandlerDeps, req: HostRequest): Promise<HostRespons
         // Draft contains it (ADR 0004: the Draft is still shown, with the warning).
         let reply: { draft: string; model: string; unsupportedClaims?: string[]; missing?: string } = { draft, model, ...gap }
         try {
-          const checked = await reviewDraft(deps.codex, input, draft, { model: deps.models.reviewDraft, retryTransient: false })
+          const checked = await reviewDraft(deps.ai, 'reviewDraft', input, draft)
           const final = sanitizeDraft(checked.draft)
           const unsupportedClaims = claimsInDraft(final, checked.unsupported)
           reply = unsupportedClaims.length === 0 ? { draft: final, model, ...gap } : { draft: final, model, unsupportedClaims, ...gap }
         } catch (e) {
-          const kind = e instanceof CodexError || e instanceof ClaudeError ? e.kind : 'process'
+          const kind = e instanceof AiCallError ? e.kind : 'process'
           log('warn', 'Draft check failed; returning unreviewed draft', {
             kind, message: e instanceof Error ? e.message : String(e),
           })
@@ -253,7 +248,7 @@ async function compute(deps: HandlerDeps, req: HostRequest): Promise<HostRespons
       // prompt: the host reads nothing from the Profile for it.
       case 'option.pick': {
         const { label, value, options } = req.params
-        const position = await runOptionPick(deps.codex, { label, value, options }, { model: deps.models.optionPick, timeoutMs: 120_000 })
+        const position = await runOptionPick(deps.ai, { label, value, options }, { timeoutMs: 120_000 })
         return ok(req.requestId, { position })
       }
 
@@ -261,7 +256,7 @@ async function compute(deps: HandlerDeps, req: HostRequest): Promise<HostRespons
       // carries reaches the prompt, all of it page content. The reply is a
       // position inside the list or none: never an address.
       case 'applyAddress.pick': {
-        const position = await runApplyAddressPick(deps.codex, req.params, { model: deps.models.applyAddressPick, timeoutMs: 120_000 })
+        const position = await runApplyAddressPick(deps.ai, req.params, { timeoutMs: 120_000 })
         return ok(req.requestId, { position })
       }
 
@@ -271,7 +266,7 @@ async function compute(deps: HandlerDeps, req: HostRequest): Promise<HostRespons
       case 'email.draft': {
         const profile = getProfile(db)
         const out = await draftApplicationEmail(
-          { writer: deps.runner, checker: deps.runner, models: { writer: deps.models.applicationEmail, checker: deps.models.applicationEmailCheck } },
+          deps.ai,
           {
             jobText: req.params.jobText,
             company: req.params.company,
@@ -364,7 +359,7 @@ async function compute(deps: HandlerDeps, req: HostRequest): Promise<HostRespons
       }
 
       case 'facts.extract':
-        return ok(req.requestId, await runFactsExtract(deps.codex, req.params.cvText, { model: deps.models.factsExtract, timeoutMs: 240_000 }))
+        return ok(req.requestId, await runFactsExtract(deps.ai, req.params.cvText, { timeoutMs: 240_000 }))
 
       // The Mail account (spec #66). Its secrets never reach a response.
       case 'mail.status':
@@ -403,9 +398,7 @@ async function compute(deps: HandlerDeps, req: HostRequest): Promise<HostRespons
     const never: never = req
     return fail((never as HostRequest).requestId, 'bad_request', 'unknown method')
   } catch (e) {
-    if (e instanceof ClaudeError) return fail(req.requestId, e.kind, e.message)
-    // Every CodexError kind exists in HOST_ERROR_KINDS, so the mapping is 1:1.
-    if (e instanceof CodexError) return fail(req.requestId, e.kind, e.message)
+    if (e instanceof AiCallError) return fail(req.requestId, e.kind, e.message)
     const mail = asMailError(e)
     if (mail !== null) {
       log('warn', 'mail request failed', { method: req.method, kind: mail.kind, message: mail.message })

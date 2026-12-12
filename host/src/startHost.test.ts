@@ -10,6 +10,7 @@ import type { HostResponse } from '@jff/shared'
 import { MIGRATIONS } from './db/migrations.js'
 import { getProfile, openDb, setProfile } from './db/repos.js'
 import { encodeMessage, FrameReader } from './framing.js'
+import { UNKNOWN_USAGE, readLimitsSafely, type DriverRegistry, type ProviderDriver, type ProviderSpec } from './ai/driver.js'
 import { resolveModels } from './llm/models.js'
 import { startHost, type HostDeps } from './startHost.js'
 import { createFakeMailDriver } from '../testing/jffFakeMail/driver.mjs'
@@ -53,16 +54,40 @@ function profileOnDisk(path: string): Record<string, string> {
 const selfCheckReq = { requestId: 'sc-1', method: 'selfCheck', params: {} }
 const writeReq = { requestId: 'w-1', method: 'profile.set', params: { values: { firstName: 'Ada' } } }
 
+/** A driver that says it is installed and signed in, answers every call, and
+ *  records the specs it was built from and whether it was stopped. */
+function fakeRegistry(events: string[]): { registry: DriverRegistry; built: ProviderSpec[] } {
+  const built: ProviderSpec[] = []
+  const factory = (spec: ProviderSpec): ProviderDriver => {
+    built.push(spec)
+    return {
+      run: async (req) => ({ reply: req.schema.parse({ email: 'ada@example.com' }), model: req.model, usage: UNKNOWN_USAGE, durationMs: 1 }),
+      readAccount: async () => ({ installed: true, signedIn: true, detail: `${spec.kind} in`, accountType: null, plan: null }),
+      listModels: async () => [],
+      readLimits: () => readLimitsSafely(undefined),
+      stop: async () => {
+        await new Promise((r) => setTimeout(r, 5))
+        events.push(`stop ${spec.kind}`)
+      },
+    }
+  }
+  return { registry: { claude: factory, codex: factory }, built }
+}
+
 /** startHost on in-memory streams, its dependencies faked except the database. */
 function startInProcess(dbPath: string): {
   send: (req: unknown) => Promise<HostResponse>
   exit: ReturnType<typeof vi.fn>
   input: PassThrough
+  events: string[]
+  built: ProviderSpec[]
 } {
   const input = new PassThrough()
   const reader = new FrameReader()
   const waiting = new Map<string, (r: HostResponse) => void>()
-  const exit = vi.fn()
+  const events: string[] = []
+  const exit = vi.fn((code: number) => { events.push(`exit ${code}`) })
+  const { registry, built } = fakeRegistry(events)
   const deps: HostDeps = {
     config: {
       claudePath: '/nonexistent/claude', codexPath: '/nonexistent/codex', projectsPaths: [], dbPath,
@@ -71,17 +96,9 @@ function startInProcess(dbPath: string): {
     },
     models: resolveModels({}),
     openDb: (path) => openDb(path),
-    runner: { complete: vi.fn() } as unknown as HostDeps['runner'],
-    codex: { complete: vi.fn() } as unknown as HostDeps['codex'],
+    drivers: registry,
+    sleep: async () => {},
     mail: { driver: createFakeMailDriver(), secrets: createFakeSecretStore() },
-    selfCheckIo: {
-      fileExists: () => false,
-      readAuthCache: () => null,
-      writeAuthCache: () => {},
-      probeAuth: async () => ({ ok: true, detail: 'logged in' }),
-      probeCodexAuth: async () => ({ ok: true, detail: 'logged in' }),
-      now: () => new Date('2026-11-18T12:00:00Z'),
-    },
     input,
     output: {
       write: (frame: Buffer) => {
@@ -97,6 +114,8 @@ function startInProcess(dbPath: string): {
   return {
     input,
     exit,
+    events,
+    built,
     send: (req) => new Promise((ok) => {
       waiting.set((req as { requestId: string }).requestId, ok)
       input.write(encodeMessage(req))
@@ -114,6 +133,29 @@ describe('startHost', () => {
 
     host.input.end()
     await vi.waitFor(() => expect(host.exit).toHaveBeenCalledWith(0))
+  })
+
+  it('builds one driver per kind from the CLI paths in the config, and stops every one before it exits', async () => {
+    const host = startInProcess(join(tempHome(), 'db.sqlite'))
+    expect(host.built).toEqual([
+      { kind: 'claude', binaryPath: '/nonexistent/claude', configHome: '', auth: 'signIn' },
+      { kind: 'codex', binaryPath: '/nonexistent/codex', configHome: '', auth: 'signIn' },
+    ])
+    host.input.end()
+    await vi.waitFor(() => expect(host.exit).toHaveBeenCalledWith(0))
+    expect(host.events.slice(0, 2).sort()).toEqual(['stop claude', 'stop codex'])
+    expect(host.events[2]).toBe('exit 0')
+  })
+
+  it('answers an AI call through its drivers, and a Self-check from their account readings', async () => {
+    const host = startInProcess(join(tempHome(), 'db.sqlite'))
+    const facts = await host.send({ requestId: 'fx-1', method: 'facts.extract', params: { cvText: 'Ada Lovelace, ada@example.com' } })
+    expect(facts).toMatchObject({ ok: true, result: { email: 'ada@example.com' } })
+    const check = await host.send(selfCheckReq)
+    expect(check).toMatchObject({
+      ok: true,
+      result: { claude: { ok: true, detail: 'found' }, auth: { ok: true, detail: 'claude in' }, codex: { ok: true }, codexAuth: { ok: true, detail: 'codex in' } },
+    })
   })
 
   it('stays up on a database from a newer version: the Self-check says why and a write is refused', async () => {

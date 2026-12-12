@@ -3,6 +3,9 @@ import { yesNoCandidates, type EnumField, type Resolution, type WidgetKind } fro
 import type Database from 'better-sqlite3'
 import { getAnswerBank, getProfile, openDb, setAnswerBank, setProfile } from '../db/repos.js'
 import { handleRequest, type HandlerDeps } from '../handlers.js'
+import { aiFromRunners } from '../testing/runnerRegistry.js'
+import type { ClaudeRunner } from '../llm/claudeCli.js'
+import type { CodexRunner } from '../llm/codexCli.js'
 import { buildProfileSummary } from '../llm/generate.js'
 import { resolveModels } from '../llm/models.js'
 
@@ -34,9 +37,7 @@ beforeEach(() => {
   const unused = { complete: vi.fn(async () => { throw new Error('claude is not part of Resolution') }) }
   deps = {
     db,
-    runner: unused as unknown as HandlerDeps['runner'],
-    codex: { complete: mapping } as unknown as HandlerDeps['codex'],
-    models: resolveModels({}),
+    ai: aiFromRunners({ runner: unused as unknown as ClaudeRunner, codex: { complete: mapping } as unknown as CodexRunner, models: resolveModels({}) }),
     config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt', models: {} },
     selfCheckFn: async () => { throw new Error('not used') },
   }

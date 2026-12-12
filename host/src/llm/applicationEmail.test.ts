@@ -2,6 +2,9 @@ import { describe, it, expect, vi } from 'vitest'
 import type { ClaudeRunner } from './claudeCli.js'
 import type { CodexRunner } from './codexCli.js'
 import { CodexError } from './codexCli.js'
+import type { AiCaller } from '../ai/aiCaller.js'
+import { aiFromRunners } from '../testing/runnerRegistry.js'
+import { resolveModels } from './models.js'
 import {
   assembleApplicationEmail, buildApplicationEmailPrompt, draftApplicationEmail, linkAndAddressSentences, profileName,
   type ApplicationEmailInput,
@@ -46,7 +49,15 @@ function checker(reply: unknown | (() => never)) {
     (typeof reply === 'function' ? (reply as () => never)() : reply))
   return { runner: { complete } as unknown as CodexRunner, complete }
 }
-const MODELS = { writer: 'claude-opus-5-5', checker: 'gpt-6.1-sol' }
+const MODELS = resolveModels({ applicationEmail: 'claude-opus-5-5', applicationEmailCheck: 'gpt-6.1-sol' })
+
+/** The writer's runner answers the Application email, the checker's its Draft check. */
+function aiOf(w: ClaudeRunner, c: ClaudeRunner | CodexRunner): AiCaller {
+  return {
+    call: (task, prompt, schema, ctx) =>
+      aiFromRunners({ runner: task === 'applicationEmail' ? w : c, models: MODELS }).call(task, prompt, schema, ctx),
+  }
+}
 
 /** The prompt with every fenced payload emptied: what lies outside the fences. */
 const outsideFences = (prompt: string): string =>
@@ -148,20 +159,20 @@ describe('draftApplicationEmail', () => {
     const w = writer({ body: PROSE, subject: 'Something the model made up', links: [] })
     const c = checker({ draft: PROSE, unsupported: [] })
     const subject = '  Application:  Analyst (ref 42) '
-    const out = await draftApplicationEmail({ writer: w.runner, checker: c.runner, models: MODELS }, input({ pageSubject: subject }), PROFILE)
+    const out = await draftApplicationEmail(aiOf(w.runner, c.runner), input({ pageSubject: subject }), PROFILE)
     expect(out.subject).toBe(subject)
     expect(w.complete.mock.calls[0]![0]).not.toContain('"subject"')
   })
 
   it('uses the model\'s subject when the page gave none', async () => {
     const w = writer({ body: PROSE, subject: 'Application for the analyst role', links: [] })
-    const out = await draftApplicationEmail({ writer: w.runner, checker: checker({ draft: PROSE, unsupported: [] }).runner, models: MODELS }, input(), PROFILE)
+    const out = await draftApplicationEmail(aiOf(w.runner, checker({ draft: PROSE, unsupported: [] }).runner), input(), PROFILE)
     expect(out.subject).toBe('Application for the analyst role')
   })
 
   it('assembles the body from the checked prose, the requested links and the name, and names a missing link', async () => {
     const w = writer({ body: PROSE, subject: 'Application', links: ['github', 'portfolio', 'twitter'] })
-    const out = await draftApplicationEmail({ writer: w.runner, checker: checker({ draft: PROSE, unsupported: [] }).runner, models: MODELS }, input(), PROFILE)
+    const out = await draftApplicationEmail(aiOf(w.runner, checker({ draft: PROSE, unsupported: [] }).runner), input(), PROFILE)
     expect(out.body.startsWith(PROSE)).toBe(true)
     expect(out.body).toContain(PROFILE.github)
     expect(out.body.trim().endsWith('Ada Lovelace')).toBe(true)
@@ -171,7 +182,7 @@ describe('draftApplicationEmail', () => {
   it('names the writer\'s model, and runs the writer and the checker on their own models', async () => {
     const w = writer({ body: PROSE, subject: 'Application', links: [] })
     const c = checker({ draft: PROSE, unsupported: [] })
-    const out = await draftApplicationEmail({ writer: w.runner, checker: c.runner, models: MODELS }, input(), PROFILE)
+    const out = await draftApplicationEmail(aiOf(w.runner, c.runner), input(), PROFILE)
     expect(out.model).toBe('claude-opus-5-5')
     expect(w.complete.mock.calls[0]![2]).toMatchObject({ model: 'claude-opus-5-5' })
     expect(c.complete.mock.calls[0]![2]).toMatchObject({ model: 'gpt-6.1-sol' })
@@ -182,7 +193,7 @@ describe('draftApplicationEmail', () => {
     const prose = 'I led the payments team at Acme for ten years. See github.com/ada-example for my work. I look forward to hearing from you.'
     const w = writer({ body: prose, subject: 'Application', links: [] })
     const c = checker({ draft: prose, unsupported: ['I led the payments team at Acme for ten years.', 'A sentence the draft does not hold.'] })
-    const out = await draftApplicationEmail({ writer: w.runner, checker: c.runner, models: MODELS }, input(), PROFILE)
+    const out = await draftApplicationEmail(aiOf(w.runner, c.runner), input(), PROFILE)
     expect(out.unsupportedClaims).toEqual([
       'I led the payments team at Acme for ten years.',
       'See github.com/ada-example for my work.',
@@ -193,7 +204,7 @@ describe('draftApplicationEmail', () => {
   it('still returns the Draft, marked unchecked, when the Draft check fails', async () => {
     const w = writer({ body: PROSE, subject: 'Application', links: ['github'] })
     const c = checker(() => { throw new CodexError('timeout', 'codex timed out') })
-    const out = await draftApplicationEmail({ writer: w.runner, checker: c.runner, models: MODELS }, input(), PROFILE)
+    const out = await draftApplicationEmail(aiOf(w.runner, c.runner), input(), PROFILE)
     expect(out.unchecked).toBe(true)
     expect(out.body.startsWith(PROSE)).toBe(true)
     expect(out.body).toContain(PROFILE.github)
@@ -204,7 +215,7 @@ describe('draftApplicationEmail', () => {
     const prose = 'I am applying. My portfolio is at https://example.net/ada.'
     const w = writer({ body: prose, subject: 'Application', links: [] })
     const c = checker(() => { throw new Error('boom') })
-    const out = await draftApplicationEmail({ writer: w.runner, checker: c.runner, models: MODELS }, input(), PROFILE)
+    const out = await draftApplicationEmail(aiOf(w.runner, c.runner), input(), PROFILE)
     expect(out.unchecked).toBe(true)
     expect(out.unsupportedClaims).toEqual(['My portfolio is at https://example.net/ada.'])
   })
@@ -212,7 +223,7 @@ describe('draftApplicationEmail', () => {
   it('hands the Draft check the prose alone, not the links or the signature', async () => {
     const w = writer({ body: PROSE, subject: 'Application', links: ['github'] })
     const c = checker({ draft: PROSE, unsupported: [] })
-    await draftApplicationEmail({ writer: w.runner, checker: c.runner, models: MODELS }, input(), PROFILE)
+    await draftApplicationEmail(aiOf(w.runner, c.runner), input(), PROFILE)
     // The preamble names the tag too: the fence is the last one.
     const prompt = c.complete.mock.calls[0]![0]
     const start = prompt.lastIndexOf('<draft_under_review>') + '<draft_under_review>'.length
@@ -224,19 +235,19 @@ describe('draftApplicationEmail', () => {
     // turned a Portuguese Draft back into English under a Portuguese sign-off.
     const w = writer({ body: 'Olá,\n\nGostaria de me candidatar à vaga.', subject: 'Candidatura', links: [] })
     const c = checker({ draft: 'Olá,\n\nGostaria de me candidatar à vaga.', unsupported: [] })
-    await draftApplicationEmail({ writer: w.runner, checker: c.runner, models: MODELS }, input({ language: 'pt' }), PROFILE)
+    await draftApplicationEmail(aiOf(w.runner, c.runner), input({ language: 'pt' }), PROFILE)
     const prompt = c.complete.mock.calls[0]![0]
     expect(prompt).toContain('em português')
     expect(prompt).not.toContain('The body of a short plain-text email')
 
     const en = checker({ draft: PROSE, unsupported: [] })
-    await draftApplicationEmail({ writer: writer({ body: PROSE, subject: 'Application', links: [] }).runner, checker: en.runner, models: MODELS }, input(), PROFILE)
+    await draftApplicationEmail(aiOf(writer({ body: PROSE, subject: 'Application', links: [] }).runner, en.runner), input(), PROFILE)
     expect(en.complete.mock.calls[0]![0]).toContain('The body of a short plain-text email')
   })
 
   it('writes a plain-text body: a model subject is one line', async () => {
     const w = writer({ body: PROSE, subject: 'Application\nfor the role', links: [] })
-    const out = await draftApplicationEmail({ writer: w.runner, checker: checker({ draft: PROSE, unsupported: [] }).runner, models: MODELS }, input(), PROFILE)
+    const out = await draftApplicationEmail(aiOf(w.runner, checker({ draft: PROSE, unsupported: [] }).runner), input(), PROFILE)
     expect(out.subject).toBe('Application for the role')
   })
 })

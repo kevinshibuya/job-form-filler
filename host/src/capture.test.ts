@@ -6,6 +6,9 @@ import type Database from 'better-sqlite3'
 import type { HostResponse } from '@jff/shared'
 import { openDb } from './db/repos.js'
 import { handleRaw, type HandlerDeps } from './handlers.js'
+import { aiFromRunners } from './testing/runnerRegistry.js'
+import type { ClaudeRunner } from './llm/claudeCli.js'
+import type { CodexRunner } from './llm/codexCli.js'
 import { resolveModels } from './llm/models.js'
 
 // Saving a Capture (spec #41, ticket #47), as a Native host request on an
@@ -64,9 +67,7 @@ beforeEach(() => {
   db = openDb(':memory:')
   deps = {
     db,
-    runner: { complete: vi.fn() } as unknown as HandlerDeps['runner'],
-    codex: { complete: vi.fn() } as unknown as HandlerDeps['codex'],
-    models: resolveModels({}),
+    ai: aiFromRunners({ runner: { complete: vi.fn() } as unknown as ClaudeRunner, codex: { complete: vi.fn() } as unknown as CodexRunner, models: resolveModels({}) }),
     config: {
       claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:',
       authCachePath: join(tmp, 'auth.json'), capturesDir, privateStringsPath, models: {},

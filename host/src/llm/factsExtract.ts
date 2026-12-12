@@ -1,7 +1,6 @@
 import { z } from 'zod'
 import { FIELD_KEYS } from '@jff/shared'
-import type { CallOpts } from './claudeCli.js'
-import type { CodexRunner } from './codexCli.js'
+import type { AiCallContext, AiCaller } from '../ai/aiCaller.js'
 
 const shape: Record<string, z.ZodOptional<z.ZodString>> = {}
 for (const k of FIELD_KEYS) shape[k] = z.string().optional()
@@ -32,8 +31,8 @@ export function buildFactsExtractPrompt(cvText: string): string {
   ].join('\n')
 }
 
-export async function runFactsExtract(runner: CodexRunner, cvText: string, opts: CallOpts): Promise<Record<string, string>> {
-  const record = await runner.complete(buildFactsExtractPrompt(cvText), FactsExtractSchema, opts)
+export async function runFactsExtract(ai: AiCaller, cvText: string, ctx: AiCallContext = {}): Promise<Record<string, string>> {
+  const { value: record } = await ai.call('factsExtract', buildFactsExtractPrompt(cvText), FactsExtractSchema, ctx)
   const out: Record<string, string> = {}
   for (const k of FIELD_KEYS) {
     const v = (record as Record<string, string | undefined>)[k]

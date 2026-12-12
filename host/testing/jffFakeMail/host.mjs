@@ -14,13 +14,11 @@
 // The test runs this file after `npm run build`; host/dist must exist.
 import { appendFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { realTempAccountIo, tempRegistry } from '../../dist/ai/tempDrivers.js'
 import { HOME_DIR, loadConfig } from '../../dist/config.js'
 import { openDb } from '../../dist/db/repos.js'
-import { createClaudeRunner } from '../../dist/llm/claudeCli.js'
-import { createCodexRunner } from '../../dist/llm/codexCli.js'
 import { resolveModels } from '../../dist/llm/models.js'
 import { log } from '../../dist/log.js'
-import { realAuthCache, realFileExists, realProbeAuth, realProbeCodexAuth } from '../../dist/selfcheck.js'
 import { startHost } from '../../dist/startHost.js'
 import { createFakeMailDriver } from './driver.mjs'
 import { createFakeSecretStore } from './secretStore.mjs'
@@ -39,7 +37,6 @@ globalThis.fetch = async (input) => {
 process.on('uncaughtException', (e) => { log('error', 'uncaught', { message: String(e) }) })
 
 const config = loadConfig()
-const models = resolveModels(config.models)
 
 const driver = createFakeMailDriver({
   onSend: (account, email) => {
@@ -59,18 +56,12 @@ log('info', 'test-only entry: fake Mail account driver and secret store')
 
 startHost({
   config,
-  models,
+  models: resolveModels(config.models),
   openDb: (path) => openDb(path),
-  runner: createClaudeRunner({ claudePath: config.claudePath }),
-  codex: createCodexRunner({ codexPath: config.codexPath }),
+  // The shipped registry: the browser tests' stand-in CLIs sit at the paths
+  // config.json names.
+  drivers: tempRegistry(realTempAccountIo(config.authCachePath)),
   mail: { driver, secrets: createFakeSecretStore() },
-  selfCheckIo: {
-    fileExists: realFileExists,
-    probeAuth: realProbeAuth(config.claudePath, models.claudeAuthProbe),
-    probeCodexAuth: realProbeCodexAuth(config.codexPath, models.codexAuthProbe),
-    now: () => new Date(),
-    ...realAuthCache(config.authCachePath),
-  },
   input: process.stdin,
   output: process.stdout,
   exit: (code) => process.exit(code),

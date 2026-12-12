@@ -3,7 +3,9 @@ import type Database from 'better-sqlite3'
 import type { EnumField, FieldHandle, HostRequest, HostResponse, Resolution } from '@jff/shared'
 import { openDb, setProfile, setAnswerBank, upsertAnswer } from '../db/repos.js'
 import { handleRequest, type HandlerDeps } from '../handlers.js'
-import { CodexError } from '../llm/codexCli.js'
+import { aiFromRunners } from '../testing/runnerRegistry.js'
+import type { ClaudeRunner } from '../llm/claudeCli.js'
+import { CodexError, type CodexRunner } from '../llm/codexCli.js'
 import { resolveModels } from '../llm/models.js'
 
 // Seam 2 of spec #5: requests go through the host's request handler with a real
@@ -56,9 +58,7 @@ beforeEach(() => {
   setAnswerBank(db, { salary: '{"amount":100000,"currency":"USD","period":"year"}' })
   deps = {
     db,
-    runner: { complete: claudeComplete } as unknown as HandlerDeps['runner'],
-    codex: { complete: codexComplete } as unknown as HandlerDeps['codex'],
-    models: resolveModels({}),
+    ai: aiFromRunners({ runner: { complete: claudeComplete } as unknown as ClaudeRunner, codex: { complete: codexComplete } as unknown as CodexRunner, models: resolveModels({}) }),
     config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt', models: {} },
     selfCheckFn: async () => { throw new Error('not used') },
   }

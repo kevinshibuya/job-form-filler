@@ -1,8 +1,7 @@
 import { z } from 'zod'
 import { EMAIL_LINK_KEYS, type EmailDraftResult, type EmailLanguage, type EmailLinkKey } from '@jff/shared'
-import { ClaudeError, type CallOpts, type ClaudeRunner } from './claudeCli.js'
-import type { CodexRunner } from './codexCli.js'
-import { CodexError } from './codexCli.js'
+import type { AiCaller } from '../ai/aiCaller.js'
+import { AiCallError } from '../ai/driver.js'
 import { claimsInDraft } from './draftCheck.js'
 import { CAPS, UNTRUSTED_PREAMBLE, fence } from './fence.js'
 import { aboutMeBlock, sanitizeDraft, type GenerationInput } from './generate.js'
@@ -185,21 +184,13 @@ export function linkAndAddressSentences(prose: string): string[] {
     .filter((s) => s !== '' && (URL_RE.test(s) || ADDRESS_RE.test(s)))
 }
 
-export interface ApplicationEmailDeps {
-  writer: ClaudeRunner
-  /** The Claude runner for now (models.ts, applicationEmailCheck); either runner fits. */
-  checker: ClaudeRunner | CodexRunner
-  models: { writer: string; checker: string }
-}
-
 /** Draft one Application email: the writer, the Draft check, then the body
  *  assembled from the store. */
 export async function draftApplicationEmail(
-  deps: ApplicationEmailDeps, input: ApplicationEmailInput, profile: Readonly<Record<string, string>>,
+  ai: AiCaller, input: ApplicationEmailInput, profile: Readonly<Record<string, string>>,
 ): Promise<EmailDraftResult> {
   const askSubject = !hasPageSubject(input.pageSubject)
-  const opts: CallOpts = { model: deps.models.writer }
-  const reply = await deps.writer.complete(buildApplicationEmailPrompt(input), replySchema(askSubject), opts)
+  const { value: reply, model } = await ai.call('applicationEmail', buildApplicationEmailPrompt(input), replySchema(askSubject))
   const requested = (reply.links ?? []).filter((k): k is EmailLinkKey => (EMAIL_LINK_KEYS as readonly string[]).includes(k))
   const drafted = sanitizeDraft(reply.body)
 
@@ -217,13 +208,13 @@ export async function draftApplicationEmail(
       // The Application email reads no Saved answer, so neither does its check (spec #98).
       savedAnswers: [],
     }
-    const checked = await reviewDraft(deps.checker, checkInput, drafted, { model: deps.models.checker, retryTransient: false })
+    const checked = await reviewDraft(ai, 'applicationEmailCheck', checkInput, drafted)
     prose = sanitizeDraft(checked.draft)
     claims = claimsInDraft(prose, checked.unsupported)
   } catch (e) {
     unchecked = true
     log('warn', 'Draft check failed; returning the unchecked Application email', {
-      kind: e instanceof CodexError || e instanceof ClaudeError ? e.kind : 'process', message: e instanceof Error ? e.message : String(e),
+      kind: e instanceof AiCallError ? e.kind : 'process', message: e instanceof Error ? e.message : String(e),
     })
   }
 
@@ -233,5 +224,5 @@ export async function draftApplicationEmail(
   const subject = hasPageSubject(input.pageSubject)
     ? input.pageSubject
     : (reply.subject ?? '').replace(/\s+/g, ' ').trim().slice(0, SUBJECT_MAX)
-  return { subject, body, model: deps.models.writer, language: input.language, missingLinks, unsupportedClaims: flagged, unchecked }
+  return { subject, body, model, language: input.language, missingLinks, unsupportedClaims: flagged, unchecked }
 }

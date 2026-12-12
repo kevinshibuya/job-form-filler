@@ -3,7 +3,9 @@ import type Database from 'better-sqlite3'
 import type { HostRequest, HostResponse } from '@jff/shared'
 import { openDb, setAnswerBank, setProfile } from '../db/repos.js'
 import { handleRequest, type HandlerDeps } from '../handlers.js'
-import { CodexError } from '../llm/codexCli.js'
+import { aiFromRunners } from '../testing/runnerRegistry.js'
+import type { ClaudeRunner } from '../llm/claudeCli.js'
+import { CodexError, type CodexRunner } from '../llm/codexCli.js'
 import { resolveModels } from '../llm/models.js'
 
 // Ticket #31 at seam 2 of spec #6: the `option.pick` request goes through the
@@ -29,9 +31,7 @@ beforeEach(() => {
   setAnswerBank(db, { relocate: 'Yes' })
   deps = {
     db,
-    runner: { complete: claudeComplete } as unknown as HandlerDeps['runner'],
-    codex: { complete: codexComplete } as unknown as HandlerDeps['codex'],
-    models: resolveModels({ optionPick: 'gpt-pick-test' }),
+    ai: aiFromRunners({ runner: { complete: claudeComplete } as unknown as ClaudeRunner, codex: { complete: codexComplete } as unknown as CodexRunner, models: resolveModels({ optionPick: 'gpt-pick-test' }) }),
     config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt', models: {} },
     selfCheckFn: async () => { throw new Error('not used') },
   }

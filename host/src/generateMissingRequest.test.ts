@@ -3,6 +3,9 @@ import type Database from 'better-sqlite3'
 import type { HostResponse } from '@jff/shared'
 import { openDb, setProfile } from './db/repos.js'
 import { handleRaw, type HandlerDeps } from './handlers.js'
+import { aiFromRunners } from './testing/runnerRegistry.js'
+import type { ClaudeRunner } from './llm/claudeCli.js'
+import type { CodexRunner } from './llm/codexCli.js'
 import { resolveModels } from './llm/models.js'
 
 // Seam 1 of spec #98, ticket #103: the `generate` request through the host's
@@ -31,9 +34,7 @@ beforeEach(() => {
   })
   deps = {
     db,
-    runner: { complete: writer } as unknown as HandlerDeps['runner'],
-    codex: { complete: checker } as unknown as HandlerDeps['codex'],
-    models: resolveModels({}),
+    ai: aiFromRunners({ runner: { complete: writer } as unknown as ClaudeRunner, codex: { complete: checker } as unknown as CodexRunner, models: resolveModels({}) }),
     config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt', models: {} },
     selfCheckFn: async () => { throw new Error('not used') },
   }

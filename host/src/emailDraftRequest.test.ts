@@ -3,8 +3,10 @@ import type Database from 'better-sqlite3'
 import { EmailDraftResultSchema, type EmailDraftParams, type HostRequest, type HostResponse } from '@jff/shared'
 import { openDb, setProfile } from './db/repos.js'
 import { handleRaw, handleRequest, type HandlerDeps } from './handlers.js'
-import { ClaudeError } from './llm/claudeCli.js'
-import { resolveModels } from './llm/models.js'
+import { aiFromRunners } from './testing/runnerRegistry.js'
+import type { CodexRunner } from './llm/codexCli.js'
+import { ClaudeError, type ClaudeRunner } from './llm/claudeCli.js'
+import { resolveModels, type ResolvedModels } from './llm/models.js'
 
 // Ticket #72 at the Native host's request seam: `email.draft` goes through the
 // request handler with a real in-memory database and fake model runners. What
@@ -29,6 +31,10 @@ const CONFIG: HandlerDeps['config'] = {
   capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt', models: {},
 }
 
+/** The two runner fakes, on a model table. */
+const aiOn = (models: ResolvedModels): HandlerDeps['ai'] =>
+  aiFromRunners({ runner: { complete: claudeRunner } as unknown as ClaudeRunner, codex: { complete: codexComplete } as unknown as CodexRunner, models })
+
 beforeEach(() => {
   db = openDb(':memory:')
   claudeComplete.mockReset()
@@ -42,9 +48,7 @@ beforeEach(() => {
   })
   deps = {
     db,
-    runner: { complete: claudeRunner } as unknown as HandlerDeps['runner'],
-    codex: { complete: codexComplete } as unknown as HandlerDeps['codex'],
-    models: resolveModels({}),
+    ai: aiOn(resolveModels({})),
     config: CONFIG,
     selfCheckFn: async () => { throw new Error('not used') },
   }
@@ -163,14 +167,14 @@ describe('email.draft', () => {
   })
 
   it('runs the Draft check on the model the config names for applicationEmailCheck', async () => {
-    deps = { ...deps, models: resolveModels({ applicationEmailCheck: 'claude-sonnet-5-5' }) }
+    deps = { ...deps, ai: aiOn(resolveModels({ applicationEmailCheck: 'claude-sonnet-5-5' })) }
     await drafted(POSTING)
     expect(checkComplete.mock.calls[0]![2]).toMatchObject({ model: 'claude-sonnet-5-5' })
     expect(claudeComplete.mock.calls[0]![2]).toMatchObject({ model: 'claude-opus-5-5' })
   })
 
   it('runs the writer on the model the config names for applicationEmail', async () => {
-    deps = { ...deps, models: resolveModels({ applicationEmail: 'claude-sonnet-5-5' }) }
+    deps = { ...deps, ai: aiOn(resolveModels({ applicationEmail: 'claude-sonnet-5-5' })) }
     const out = await drafted(POSTING)
     expect(claudeComplete.mock.calls[0]![2]).toMatchObject({ model: 'claude-sonnet-5-5' })
     expect(out.model).toBe('claude-sonnet-5-5')
@@ -198,7 +202,10 @@ describe('email.draft', () => {
   })
 
   it('a writer that fails answers an error the panel can name, and is not replayed', async () => {
-    claudeComplete.mockImplementationOnce(async () => { throw new ClaudeError('timeout', 'claude timed out') })
+    // A timeout gets the AI caller's one retry: the writer fails on both attempts.
+    claudeComplete
+      .mockImplementationOnce(async () => { throw new ClaudeError('timeout', 'claude timed out') })
+      .mockImplementationOnce(async () => { throw new ClaudeError('timeout', 'claude timed out') })
     const req = { requestId: crypto.randomUUID(), method: 'email.draft', params: POSTING } as HostRequest
     expect(await handleRequest(deps, req)).toMatchObject({ ok: false, error: { kind: 'timeout' } })
     expect(await handleRequest(deps, req)).toMatchObject({ ok: true })

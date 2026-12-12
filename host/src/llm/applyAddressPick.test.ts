@@ -1,4 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
+import { aiFromRunners } from '../testing/runnerRegistry.js'
+import { resolveModels } from './models.js'
 import type { ApplyAddressCandidate } from '@jff/shared'
 import type { CodexRunner } from './codexCli.js'
 import { buildApplyAddressPickPrompt, runApplyAddressPick, validateApplyAddressPick, type ApplyAddressPickInput } from './applyAddressPick.js'
@@ -114,24 +116,24 @@ describe('validateApplyAddressPick', () => {
 describe('runApplyAddressPick', () => {
   it('sends the prompt under the given model and answers the position', async () => {
     const { runner, complete } = runnerReplying({ position: 1 })
-    expect(await runApplyAddressPick(runner, input, { model: 'gpt-6.1-sol' })).toBe(1)
+    expect(await runApplyAddressPick(aiFromRunners({ runner: runner, codex: runner, models: resolveModels({ applyAddressPick: 'gpt-6.1-sol' }) }), input)).toBe(1)
     expect(complete).toHaveBeenCalledTimes(1)
     expect(complete.mock.calls[0]![2]).toMatchObject({ model: 'gpt-6.1-sol' })
   })
 
   it('answers none for a position outside the list', async () => {
     const { runner } = runnerReplying({ position: 2 })
-    expect(await runApplyAddressPick(runner, input, { model: 'm' })).toBeNull()
+    expect(await runApplyAddressPick(aiFromRunners({ runner: runner, codex: runner, models: resolveModels({ applyAddressPick: 'm' }) }), input)).toBeNull()
   })
 
   it('asks nothing when there is no candidate', async () => {
     const { runner, complete } = runnerReplying({ position: 0 })
-    expect(await runApplyAddressPick(runner, { ...input, candidates: [] }, { model: 'm' })).toBeNull()
+    expect(await runApplyAddressPick(aiFromRunners({ runner: runner, codex: runner, models: resolveModels({ applyAddressPick: 'm' }) }), { ...input, candidates: [] })).toBeNull()
     expect(complete).not.toHaveBeenCalled()
   })
 
   it('lets a runner failure through, so the caller can say the pick failed', async () => {
     const complete = vi.fn(async () => { throw new Error('boom') })
-    await expect(runApplyAddressPick({ complete } as unknown as CodexRunner, input, { model: 'm' })).rejects.toThrow('boom')
+    await expect(runApplyAddressPick(aiFromRunners({ runner: { complete } as unknown as CodexRunner, codex: { complete } as unknown as CodexRunner, models: resolveModels({ applyAddressPick: 'm' }) }), input)).rejects.toThrow('boom')
   })
 })

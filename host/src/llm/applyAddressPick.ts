@@ -3,8 +3,7 @@ import {
   ADDRESS_CONTEXTS_MAX, ADDRESS_SENTENCE_MAX, APPLY_CANDIDATES_MAX, APPLY_PICK_JOB_TEXT_MAX,
   type AddressContext, type ApplyAddressCandidate,
 } from '@jff/shared'
-import type { CallOpts } from './claudeCli.js'
-import type { CodexRunner } from './codexCli.js'
+import type { AiCallContext, AiCaller } from '../ai/aiCaller.js'
 import { CAPS, UNTRUSTED_PREAMBLE, fence } from './fence.js'
 
 /** What the Apply address pick is shown: the page's candidates with their
@@ -80,11 +79,11 @@ export function validateApplyAddressPick(raw: unknown, count: number): number | 
   return position !== null && position >= 0 && position < count ? position : null
 }
 
-export async function runApplyAddressPick(runner: CodexRunner, input: ApplyAddressPickInput, opts: CallOpts): Promise<number | null> {
+export async function runApplyAddressPick(ai: AiCaller, input: ApplyAddressPickInput, ctx: AiCallContext = {}): Promise<number | null> {
   const count = Math.min(input.candidates.length, APPLY_CANDIDATES_MAX)
   if (count === 0) return null
   // Parsed as `unknown`: validateApplyAddressPick owns every rule, so a reply
   // that fails the schema and one that points outside the list both answer none.
-  const raw = await runner.complete(buildApplyAddressPickPrompt(input), z.unknown(), opts)
+  const { value: raw } = await ai.call('applyAddressPick', buildApplyAddressPickPrompt(input), z.unknown(), ctx)
   return validateApplyAddressPick(raw, count)
 }

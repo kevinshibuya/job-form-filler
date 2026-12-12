@@ -5,6 +5,9 @@ import { fileURLToPath } from 'node:url'
 import { HostRequestSchema, type HostRequest } from '@jff/shared'
 import { openDb } from '../db/repos.js'
 import { handleRequest, type HandlerDeps } from '../handlers.js'
+import { aiFromRunners } from '../testing/runnerRegistry.js'
+import type { ClaudeRunner } from '../llm/claudeCli.js'
+import type { CodexRunner } from '../llm/codexCli.js'
 import { resolveModels } from '../llm/models.js'
 
 // Resolution runs in two requests, `resolve.first` and `resolve.mapping`. The
@@ -32,9 +35,7 @@ beforeEach(() => {
   codexComplete.mockClear()
   deps = {
     db: openDb(':memory:'),
-    runner: { complete: claudeComplete } as unknown as HandlerDeps['runner'],
-    codex: { complete: codexComplete } as unknown as HandlerDeps['codex'],
-    models: resolveModels({}),
+    ai: aiFromRunners({ runner: { complete: claudeComplete } as unknown as ClaudeRunner, codex: { complete: codexComplete } as unknown as CodexRunner, models: resolveModels({}) }),
     config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt', models: {} },
     selfCheckFn: async () => { throw new Error('not used') },
   }

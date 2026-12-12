@@ -1,40 +1,28 @@
-/** Every LLM call the product makes, named so its model is chosen here and
- *  never inherited from whatever the CLI was last set to. See ADR 0005. */
-export type LlmTask =
-  | 'factsExtract'
-  | 'mapping'
-  | 'optionPick'
-  | 'applyAddressPick'
-  | 'applicationEmail'
-  | 'applicationEmailCheck'
-  | 'generate'
-  | 'reviewDraft'
-  | 'claudeAuthProbe'
-  | 'codexAuthProbe'
+import { TASKS, type Task } from '@jff/shared'
+
+/** Every AI call the product makes is one of the Tasks, named so its model is
+ *  chosen here and never inherited from whatever the CLI was last set to. See
+ *  ADR 0005. The sign-in probes are no Task: each driver keeps its own. */
+export type LlmTask = Task
 
 /** Exact ids from the harness model table. Every product task runs on Opus
- *  until spec B (#64) decides providers and models; the structured-task
- *  runner sends a Claude id to the Claude CLI (routedRunner.ts), so a config
- *  override back to a gpt id puts that task on codex again. The codex sign-in
- *  probe stays on codex: it checks codex itself. */
+ *  until spec B (#64) decides providers and models; the AI caller sends a
+ *  structured Task with a Claude id to the Claude CLI (ai/aiCaller.ts), so a
+ *  config override back to a gpt id puts that task on codex again. */
 export const DEFAULT_MODELS: Readonly<Record<LlmTask, string>> = Object.freeze({
   factsExtract: 'claude-opus-5-5',
   mapping: 'claude-opus-5-5',
   optionPick: 'claude-opus-5-5',
   applyAddressPick: 'claude-opus-5-5',
   applicationEmail: 'claude-opus-5-5',
-  // The Application email's Draft check, on the Claude runner (handlers.ts).
-  // Only a Claude model id works here.
+  // The Application email's Draft check runs on the Claude CLI whatever its id
+  // (ai/aiCaller.ts): only a Claude model id works here.
   applicationEmailCheck: 'claude-opus-5-5',
   generate: 'claude-opus-5-5',
   reviewDraft: 'claude-opus-5-5',
-  claudeAuthProbe: 'claude-opus-5-5',
-  codexAuthProbe: 'gpt-6-luna',
 })
 
-export const LLM_TASKS: readonly LlmTask[] = Object.freeze(
-  Object.keys(DEFAULT_MODELS) as LlmTask[],
-)
+export const LLM_TASKS: readonly LlmTask[] = TASKS
 
 export type ModelOverrides = Partial<Record<LlmTask, string>>
 export type ResolvedModels = Readonly<Record<LlmTask, string>>

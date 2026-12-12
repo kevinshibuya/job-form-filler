@@ -1,7 +1,6 @@
 import { z } from 'zod'
 import type { FieldClass } from '@jff/shared'
-import type { CodexRunner } from './codexCli.js'
-import type { CallOpts } from './claudeCli.js'
+import type { AiCallContext, AiCaller } from '../ai/aiCaller.js'
 import { CAPS, UNTRUSTED_PREAMBLE, fence } from './fence.js'
 import { buildTrustedContext, type GenerationInput } from './generate.js'
 
@@ -66,7 +65,11 @@ export function buildReviewPrompt(input: ReviewInput, claudeDraft: string): stri
   ].join('\n')
 }
 
-export async function reviewDraft(runner: CodexRunner, input: ReviewInput, claudeDraft: string, opts: CallOpts): Promise<CheckedDraft> {
-  const out = await runner.complete(buildReviewPrompt(input, claudeDraft), ReviewResponseSchema, opts)
+/** The Draft check, as the Task the caller names: a Field's Draft's or the
+ *  Application email's. */
+export async function reviewDraft(
+  ai: AiCaller, task: 'reviewDraft' | 'applicationEmailCheck', input: ReviewInput, claudeDraft: string, ctx: AiCallContext = {},
+): Promise<CheckedDraft> {
+  const { value: out } = await ai.call(task, buildReviewPrompt(input, claudeDraft), ReviewResponseSchema, ctx)
   return { draft: out.draft, unsupported: out.unsupported ?? [] }
 }

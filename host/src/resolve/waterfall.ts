@@ -7,8 +7,8 @@ import {
 import {
   findExactAnswer, getAnswerById, getStoredValue, listReusableAnswers, touchAnswer,
 } from '../db/repos.js'
-import { ClaudeError, type CallOpts } from '../llm/claudeCli.js'
-import { CodexError, type CodexRunner } from '../llm/codexCli.js'
+import type { AiCaller } from '../ai/aiCaller.js'
+import { AiCallError } from '../ai/driver.js'
 import { refOf, runMapping, type MappingCandidate, type MappingDecision } from '../llm/mapping.js'
 import { matchOptionSet, optionEqualTo } from './choiceSets.js'
 import { canHold, fieldCanHold, keyForField, takesYesNo } from './controlKinds.js'
@@ -19,9 +19,9 @@ import { recognize } from './recognizers.js'
 
 export interface WaterfallDeps {
   db: Database.Database
-  codex: CodexRunner
-  /** The model + budget the mapping call runs under. */
-  mappingOpts: CallOpts
+  ai: AiCaller
+  /** The Mapping call's budget. */
+  mappingTimeoutMs: number
 }
 
 export interface WaterfallInput {
@@ -391,12 +391,11 @@ async function mappingStep(
 
     let decisions = new Map<string, MappingDecision>()
     try {
-      decisions = await runMapping(deps.codex, {
+      decisions = await runMapping(deps.ai, {
         fields: unresolved, jobText: input.jobText, company: input.company, candidates,
-      }, deps.mappingOpts)
+      }, { timeoutMs: deps.mappingTimeoutMs })
     } catch (e) {
-      const err = e instanceof CodexError || e instanceof ClaudeError ? e : new CodexError('process', String(e))
-      llmError = { kind: err.kind, message: err.message }
+      llmError = e instanceof AiCallError ? { kind: e.kind, message: e.message } : { kind: 'process', message: String(e) }
     }
 
     for (const f of unresolved) {

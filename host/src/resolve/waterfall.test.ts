@@ -5,9 +5,10 @@ import { openDb, setProfile, setAnswerBank, upsertAnswer, getAnswerById } from '
 import { resolveFirst, resolveMapping } from './waterfall.js'
 import { CodexError, type CodexRunner } from '../llm/codexCli.js'
 import type { MappingDecision } from '../llm/mapping.js'
+import { resolveModels } from '../llm/models.js'
+import { aiFromRunners } from '../testing/runnerRegistry.js'
 import { normalizeQuestion } from './normalize.js'
 
-const OPTS = { model: 'gpt-5.6-sol' }
 
 const field = (fid: number, label: string, extra: Partial<EnumField> = {}): EnumField => ({
   frameId: 0, fid, epoch: 5, label, name: null, idAttr: null, kind: 'text',
@@ -54,7 +55,8 @@ function first(fields: EnumField[]): (Resolution | typeof PENDING)[] {
 }
 
 /** The Mapping step (`resolve.mapping`) over the given Fields. */
-const mapped = (codex: CodexRunner, fields: EnumField[]) => resolveMapping({ db, codex, mappingOpts: OPTS }, input(fields))
+const mapped = (codex: CodexRunner, fields: EnumField[]) =>
+  resolveMapping({ db, ai: aiFromRunners({ codex, models: resolveModels({ mapping: 'gpt-6.2-sol' }) }), mappingTimeoutMs: 240_000 }, input(fields))
 
 beforeEach(() => {
   db = openDb(':memory:')

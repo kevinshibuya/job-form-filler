@@ -2,9 +2,10 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import type Database from 'better-sqlite3'
 import { openDb, setProfile, getProfile, getAnswerBank, getSelector, getLearnedMapping, upsertAnswer } from './db/repos.js'
 import { handleRequest, type HandlerDeps } from './handlers.js'
+import { aiFromRunners } from './testing/runnerRegistry.js'
 import { HostRequestSchema } from '@jff/shared'
-import { ClaudeError } from './llm/claudeCli.js'
-import { CodexError } from './llm/codexCli.js'
+import { ClaudeError, type ClaudeRunner } from './llm/claudeCli.js'
+import { CodexError, type CodexRunner } from './llm/codexCli.js'
 import { resolveModels } from './llm/models.js'
 import { log } from './log.js'
 
@@ -19,10 +20,10 @@ let deps: HandlerDeps
 // The mock is kept in its own binding: the cast erases the Mock type, so
 // `runner.complete.mockClear()` would not typecheck through `runner`.
 const complete = vi.fn(async (_prompt: string, _schema?: unknown): Promise<unknown> => [])
-const runner = { complete } as unknown as HandlerDeps['runner']
+const runner = { complete } as unknown as ClaudeRunner
 
 const codexComplete = vi.fn(async (_prompt: string, _schema?: unknown): Promise<unknown> => ({ draft: 'reviewed' }))
-const codex = { complete: codexComplete } as unknown as HandlerDeps['codex']
+const codex = { complete: codexComplete } as unknown as CodexRunner
 
 /** The Generation model resolveModels({}) names: every reply carries it. */
 const WRITER = 'claude-opus-5-5'
@@ -39,9 +40,7 @@ beforeEach(() => {
   vi.mocked(log).mockClear()
   deps = {
     db,
-    runner,
-    codex,
-    models: resolveModels({}),
+    ai: aiFromRunners({ runner, codex, models: resolveModels({}) }),
     config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt', models: {} },
     selfCheckFn: async () => ({
       node: { ok: true, version: 'v20.0.0' },
@@ -239,6 +238,14 @@ describe('handleRequest', () => {
       .toEqual({ requestId: 'gen-w7', ok: true, result: { draft: 'I do not need any accommodations.', model: WRITER } })
   })
 
+  it('a Draft check that times out is attempted once, and the Draft ships unchecked', async () => {
+    complete.mockResolvedValueOnce({ draft: 'I would enjoy this role.' })
+    codexComplete.mockRejectedValueOnce(new CodexError('timeout', 'codex exec exceeded 120000ms'))
+    expect(await handleRequest(deps, genReq('gen-once')))
+      .toEqual({ requestId: 'gen-once', ok: true, result: { draft: 'I would enjoy this role.', model: WRITER } })
+    expect(codexComplete).toHaveBeenCalledTimes(1)
+  })
+
   it('a claude failure surfaces as the host error and codex is never consulted', async () => {
     complete.mockRejectedValueOnce(new ClaudeError('rate_limit', 'limit'))
     const r = await handleRequest(deps, genReq('gen-cf'))
@@ -303,7 +310,7 @@ describe('applied.* (A1)', () => {
     const r = await handleRequest(deps, { requestId: 'f1', method: 'facts.extract', params: { cvText: 'CV text' } })
     expect(r.ok).toBe(true)
     expect(codexComplete).toHaveBeenCalledTimes(1)
-    expect(codexComplete.mock.calls[0]![2]).toEqual({ model: 'claude-opus-5-5', timeoutMs: 240_000 })
+    expect(codexComplete.mock.calls[0]![2]).toEqual({ model: 'claude-opus-5-5', timeoutMs: 240_000, retryTransient: false })
     expect(complete).not.toHaveBeenCalled()
   })
 
@@ -323,7 +330,7 @@ describe('applied.* (A1)', () => {
     })
     expect(r.ok).toBe(true)
     expect(codexComplete).toHaveBeenCalledTimes(1)
-    expect(codexComplete.mock.calls[0]![2]).toEqual({ model: 'claude-opus-5-5', timeoutMs: 240_000 })
+    expect(codexComplete.mock.calls[0]![2]).toEqual({ model: 'claude-opus-5-5', timeoutMs: 240_000, retryTransient: false })
     expect(complete).not.toHaveBeenCalled()
   })
 
@@ -433,4 +440,48 @@ describe('the Scan\'s ATS on a Resolution request (spec #41)', () => {
     expect(vi.mocked(log).mock.calls.filter((c) => c[1] === 'resolve.mapping'))
       .toEqual([['info', 'resolve.mapping', expect.objectContaining({ ats: 'lever' })]])
   })
+})
+
+describe('every AI call names its Task (spec #120)', () => {
+  /** An AI caller that records the Task of each call and answers in its shape. */
+  function recordingAi(): { ai: HandlerDeps['ai']; tasks: string[] } {
+    const tasks: string[] = []
+    const replies: Record<string, unknown> = {
+      factsExtract: {}, mapping: [], optionPick: { position: null }, applyAddressPick: { position: null },
+      generate: { draft: 'A Draft.' }, reviewDraft: { draft: 'A Draft.', unsupported: [] },
+      applicationEmail: { subject: 'Application', body: 'Hello.', links: [] }, applicationEmailCheck: { draft: 'Hello.', unsupported: [] },
+    }
+    const ai: HandlerDeps['ai'] = {
+      call: async (task, _prompt, schema) => {
+        tasks.push(task)
+        return { value: schema.parse(replies[task]), model: 'm', usage: { input: null, cached: null, output: null }, durationMs: 0 }
+      },
+    }
+    return { ai, tasks }
+  }
+
+  const field = {
+    frameId: 0, fid: 1, epoch: 5, label: 'Describe a hard bug you fixed.', name: null,
+    idAttr: null, kind: 'text', options: [], required: false, visible: true, currentValue: null, demographic: false,
+  }
+  const REQUESTS: [string, Record<string, unknown>, string[]][] = [
+    ['facts.extract', { cvText: 'Ada Lovelace' }, ['factsExtract']],
+    ['resolve.mapping', { epoch: 5, url: 'https://x.test/j/1', hostname: 'x.test', company: 'Acme', jobText: 'Analyst.', fields: [field] }, ['mapping']],
+    ['option.pick', { label: 'Relocate?', value: 'Yes', options: ['Yes', 'No'] }, ['optionPick']],
+    ['applyAddress.pick', {
+      candidates: [{ address: 'jobs@example.org', contexts: [{ kind: 'text', sentence: 'Send your CV to jobs@example.org.' }] }],
+      title: 'Analyst', company: 'Acme', jobText: 'Acme is hiring.',
+    }, ['applyAddressPick']],
+    ['generate', { handle: { frameId: 0, fid: 3, epoch: 1 }, questionRaw: 'Why us?', jobText: '', company: null }, ['generate', 'reviewDraft']],
+    ['email.draft', { jobText: 'Acme is hiring an analyst.', company: 'Acme', title: 'Analyst', pageSubject: null }, ['applicationEmail', 'applicationEmailCheck']],
+  ]
+
+  for (const [method, params, expected] of REQUESTS) {
+    it(`${method} calls ${expected.join(' then ')}`, async () => {
+      const { ai, tasks } = recordingAi()
+      const r = await handleRequest({ ...deps, ai }, HostRequestSchema.parse({ requestId: crypto.randomUUID(), method, params }))
+      expect(r.ok).toBe(true)
+      expect(tasks).toEqual(expected)
+    })
+  }
 })

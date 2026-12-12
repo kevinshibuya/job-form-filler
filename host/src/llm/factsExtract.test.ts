@@ -1,4 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
+import { aiFromRunners } from '../testing/runnerRegistry.js'
+import { resolveModels } from './models.js'
 import type { CodexRunner } from './codexCli.js'
 import { buildFactsExtractPrompt, runFactsExtract } from './factsExtract.js'
 
@@ -22,7 +24,7 @@ describe('runFactsExtract', () => {
     const runner = {
       complete: vi.fn(async () => ({ email: 'k@x.com', salary: ' R$ 18k ', github: '', ssn: '123' })),
     } as unknown as CodexRunner
-    await expect(runFactsExtract(runner, 'CV', { model: 'gpt-5.6-sol' })).resolves.toEqual({ email: 'k@x.com', salary: 'R$ 18k' })
+    await expect(runFactsExtract(aiFromRunners({ runner: runner, codex: runner, models: resolveModels({ factsExtract: 'gpt-5.6-sol' }) }), 'CV')).resolves.toEqual({ email: 'k@x.com', salary: 'R$ 18k' })
   })
 })
 
@@ -40,7 +42,7 @@ describe('the five new Known keys', () => {
         currentCompany: ' Analytical Engines Ltd ', currentTitle: 'Mathematician', nationality: 'British',
       })),
     } as unknown as CodexRunner
-    await expect(runFactsExtract(runner, 'Ada Lovelace, Mathematician at Analytical Engines Ltd, London, United Kingdom', { model: 'gpt-6.1-sol' }))
+    await expect(runFactsExtract(aiFromRunners({ runner: runner, codex: runner, models: resolveModels({ factsExtract: 'gpt-6.1-sol' }) }), 'Ada Lovelace, Mathematician at Analytical Engines Ltd, London, United Kingdom'))
       .resolves.toEqual({
         fullName: 'Ada Lovelace', location: 'London, UK', city: 'London', region: 'Greater London', country: 'United Kingdom',
         currentCompany: 'Analytical Engines Ltd', currentTitle: 'Mathematician',

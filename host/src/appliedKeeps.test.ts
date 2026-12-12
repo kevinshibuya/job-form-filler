@@ -3,6 +3,9 @@ import type Database from 'better-sqlite3'
 import type { HostResponse, KeptProseAnswer } from '@jff/shared'
 import { listKeptProseAnswers, openDb } from './db/repos.js'
 import { handleRaw, handleRequest, type HandlerDeps } from './handlers.js'
+import { aiFromRunners } from './testing/runnerRegistry.js'
+import type { ClaudeRunner } from './llm/claudeCli.js'
+import type { CodexRunner } from './llm/codexCli.js'
 import { resolveModels } from './llm/models.js'
 
 // The host log is a file under the real home directory: no test writes to it.
@@ -25,9 +28,7 @@ beforeEach(() => {
   codexComplete.mockClear()
   deps = {
     db,
-    runner: { complete } as unknown as HandlerDeps['runner'],
-    codex: { complete: codexComplete } as unknown as HandlerDeps['codex'],
-    models: resolveModels({ generate: 'claude-test-writer' }),
+    ai: aiFromRunners({ runner: { complete } as unknown as ClaudeRunner, codex: { complete: codexComplete } as unknown as CodexRunner, models: resolveModels({ generate: 'claude-test-writer' }) }),
     config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt', models: {} },
     selfCheckFn: async () => { throw new Error('not used') },
   }
