@@ -7,6 +7,7 @@ describe('DEFAULT_MODELS', () => {
       factsExtract: 'claude-opus-5-5',
       mapping: 'claude-opus-5-5',
       optionPick: 'claude-opus-5-5',
+      factPick: 'claude-opus-5-5',
       applyAddressPick: 'claude-opus-5-5',
       applicationEmail: 'claude-opus-5-5',
       applicationEmailCheck: 'claude-opus-5-5',

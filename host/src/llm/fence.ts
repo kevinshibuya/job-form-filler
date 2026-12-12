@@ -1,3 +1,5 @@
+import { FACT_PICK_MAX_OPTIONS } from '@jff/shared'
+
 /**
  * EVERY page-derived string is untrusted: the job post, field labels, option text
  * and any value already on the page. All of them get fenced with a length cap
@@ -7,7 +9,7 @@
 export const CAPS = {
   label: 300,
   option: 120,
-  optionsPerField: 40,
+  optionsPerField: FACT_PICK_MAX_OPTIONS,
   jobText: 12_000,
   answer: 4_000,
   fieldsPerCall: 60,
