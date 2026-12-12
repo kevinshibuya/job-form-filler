@@ -1,21 +1,21 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import type { BrowserScriptOptions } from '../host/testing/jffFakeMail/browserScript.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const HOST_ENTRY = resolve(here, '../host/dist/index.js')
-/** The test-only entry: the built host with the fake Mail account driver and
- *  the fake secret store. It sits outside host/dist. */
-const FAKE_MAIL_ENTRY = resolve(here, '../host/testing/jffFakeMail/host.mjs')
+/** The test-only entry: the built host with the scripted fake Provider, the
+ *  fake Mail account driver and the fake secret store. It sits outside
+ *  host/dist, and every browser test starts the Native host through it. */
+const TEST_ENTRY = resolve(here, '../host/testing/jffFakeMail/host.mjs')
+/** What the fake Provider answers, as a function of a test's options. */
+const BROWSER_SCRIPT = resolve(here, '../host/testing/jffFakeMail/browserScript.mjs')
 /** Written by the test-only entry into the host's home; the names match it. */
 const FAKE_MAIL_SENT = 'jff-fake-mail-sent.jsonl'
 const FAKE_MAIL_NET = 'jff-fake-mail-net.log'
-const FAKE_BIN = resolve(here, 'bin')
-/** A codex model id: the fake codex answers whatever model it is given. */
-const STRUCTURED_ON_CODEX = 'gpt-6.1-sol'
 
 /** One email the fake Mail account driver sent, as the test-only entry wrote it down. */
 export interface FakeSentEmail {
@@ -34,11 +34,11 @@ export interface HostChild {
   stderr: string[]
   /** Lets a Mapping reply held by `holdMapping` go. A no-op otherwise. */
   releaseMapping(): void
-  /** How many Option pick prompts the stand-in model has received. */
+  /** How many Option picks the fake Provider was asked. */
   picks(): number
-  /** With `fakeMail`: every email the fake Mail account driver sent. */
+  /** Every email the fake Mail account driver sent. */
   sentMail(): FakeSentEmail[]
-  /** With `fakeMail`: every network call the host process tried, all refused. */
+  /** Every network call the host process tried, all refused. */
   networkCalls(): string[]
   stop(): Promise<void>
 }
@@ -58,52 +58,48 @@ function encode(value: unknown): Buffer {
 
 export async function startHost(
   opts: {
-    mode?: string; codexMode?: string; holdMapping?: boolean; pick?: string
+    /** How the fake Provider answers every AI call. Absent: `ok`. */
+    run?: BrowserScriptOptions['run']
+    /** The fake Provider holds its Mapping reply until `releaseMapping()`. */
+    holdMapping?: boolean
+    /** The Option pick answers the first Option containing this. */
+    pick?: string
     /** The Apply address pick answers the first address containing this. */
     address?: string
-    /** Start the host from the test-only entry with the fake Mail account. */
-    fakeMail?: boolean
   } = {},
 ): Promise<HostChild> {
   const home = await mkdtemp(join(tmpdir(), 'jff-home-'))
-  // The fake codex appends a line here for every Option pick it receives, and
-  // answers the pick with the first Option containing `opts.pick`.
+  // The fake Provider appends a line here for every Option pick it is asked.
   const pickLog = join(home, 'picks.log')
-  // The fake codex polls for this file before it answers a Mapping call.
+  // The fake Provider holds its Mapping reply until this file exists.
   const releaseFile = join(home, 'release-mapping')
-  // The host reads config.json out of JFF_HOME; point claudePath at the fake CLI
-  // so nothing in this suite can reach a real `claude` (or a real network).
-  writeFileSync(join(home, 'config.json'), JSON.stringify({
-    claudePath: join(FAKE_BIN, 'claude'),
-    codexPath: join(FAKE_BIN, 'codex'),
-    dbPath: join(home, 'db.sqlite'),
-    // The structured tasks go to the CLI their model id belongs to
-    // (host/src/ai/aiCaller.ts), and every default is a Claude id now. The fake codex
-    // is the one that scripts these five (the Mapping hold, the rate limit, the
-    // Option pick and its log, the Apply address pick, the Draft check), so
-    // the suite routes them back to it through the user's own override.
-    models: {
-      factsExtract: STRUCTURED_ON_CODEX,
-      mapping: STRUCTURED_ON_CODEX,
-      optionPick: STRUCTURED_ON_CODEX,
-      applyAddressPick: STRUCTURED_ON_CODEX,
-      reviewDraft: STRUCTURED_ON_CODEX,
-    },
-  }))
+  // The host reads config.json out of JFF_HOME. It names no CLI: every AI
+  // call goes to the fake Provider, and no CLI need be installed.
+  writeFileSync(join(home, 'config.json'), JSON.stringify({ dbPath: join(home, 'db.sqlite') }))
 
-  const child: ChildProcessWithoutNullStreams = spawn(process.execPath, [opts.fakeMail === true ? FAKE_MAIL_ENTRY : HOST_ENTRY], {
+  // The fake Provider's script: a module the test-only entry imports.
+  const script: BrowserScriptOptions = {
+    run: opts.run ?? 'ok',
+    pickLog,
+    ...(opts.holdMapping === true ? { holdMappingUntil: releaseFile } : {}),
+    ...(opts.pick === undefined ? {} : { pick: opts.pick }),
+    ...(opts.address === undefined ? {} : { address: opts.address }),
+  }
+  const scriptModule = join(home, 'fake-provider-script.mjs')
+  writeFileSync(scriptModule, [
+    `import { browserTestScript } from ${JSON.stringify(pathToFileURL(BROWSER_SCRIPT).href)}`,
+    `export default browserTestScript(${JSON.stringify(script)})`,
+    '',
+  ].join('\n'))
+
+  // An empty PATH directory: no `claude` or `codex` on this machine can be
+  // reached, so the suite passes as it would where neither is installed.
+  const noCli = join(home, 'no-cli')
+  mkdirSync(noCli)
+
+  const child: ChildProcessWithoutNullStreams = spawn(process.execPath, [TEST_ENTRY], {
     stdio: ['pipe', 'pipe', 'pipe'],
-    env: {
-      ...process.env,
-      JFF_HOME: home,
-      PATH: `${FAKE_BIN}:${process.env.PATH ?? ''}`,
-      JFF_FAKE_CLAUDE_MODE: opts.mode ?? 'ok',
-      JFF_FAKE_CODEX_MODE: opts.codexMode ?? 'ok',
-      JFF_FAKE_CODEX_HOLD: opts.holdMapping === true ? releaseFile : '',
-      JFF_FAKE_CODEX_PICK: opts.pick ?? '',
-      JFF_FAKE_CODEX_PICK_LOG: pickLog,
-      JFF_FAKE_CODEX_ADDRESS: opts.address ?? '',
-    },
+    env: { ...process.env, PATH: noCli, JFF_HOME: home, JFF_FAKE_PROVIDER_SCRIPT: scriptModule },
   })
 
   const stderr: string[] = []

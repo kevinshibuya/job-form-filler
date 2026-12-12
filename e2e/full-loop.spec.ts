@@ -55,7 +55,7 @@ test.describe.configure({ timeout: 240_000 })
 
 test('scan, resolve, fill, snapshot and save round-trips through the real host into SQLite', async () => {
   const fixtures = await startFixtureServer()
-  const host = await startHost({ mode: 'ok' })
+  const host = await startHost()
   const ext = await launchWithExtension()
 
   try {
@@ -201,11 +201,11 @@ test('scan, resolve, fill, snapshot and save round-trips through the real host i
   }
 })
 
-test('a rate-limited codex leaves fields as needs-input and shows the right banner', async () => {
+test('a Provider at its limit leaves fields as needs-input and shows the right banner', async () => {
   const fixtures = await startFixtureServer()
-  // Mapping runs on codex now, so the rate limit that degrades the resolve tier
-  // is the CODEX one; claude stays healthy and is never reached here.
-  const host = await startHost({ codexMode: 'rate_limit' })
+  // The fake Provider answers every AI call at its limit, so Mapping, the step
+  // that degrades the resolve tier, gets the rate limit.
+  const host = await startHost({ run: 'atLimit' })
   const ext = await launchWithExtension()
   try {
     // Seeded so "only the LLM tier degraded" is something this test can actually
@@ -245,7 +245,7 @@ test('a rate-limited codex leaves fields as needs-input and shows the right bann
 
 test('fills identity Fields before Mapping answers', async () => {
   const fixtures = await startFixtureServer()
-  // The fake codex holds its Mapping reply until the test releases it, so
+  // The fake Provider holds its Mapping reply until the test releases it, so
   // anything on the page before the release reached it without Mapping.
   const host = await startHost({ holdMapping: true })
   const ext = await launchWithExtension()

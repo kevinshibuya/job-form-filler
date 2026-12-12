@@ -109,7 +109,7 @@ const rowByLabel = (panel: Page, label: string) =>
 
 test('the onboarding gate blocks scanning until the real setup flow completes (O2/O3)', async () => {
   const fixtures = await startFixtureServer()
-  const host = await startHost({ mode: 'ok' })
+  const host = await startHost()
   const ext = await launchWithExtension()
   // NO seeding, on purpose: a fresh host home with an empty profile table and an
   // extension origin with no stored resume is exactly a first-run user.

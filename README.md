@@ -50,7 +50,7 @@ After a scan. The green banner is the self-check: host reachable, both CLIs foun
 
 ![Side panel with a drafted answer to "Describe a hard bug you fixed", filled on the page](docs/readme/draft.png)
 
-A drafted answer after Generate with AI and Fill. The text here comes from the fake `claude` in `e2e/bin`, which the screenshot run uses in place of a real model.
+A drafted answer after Generate with AI and Fill. The text here comes from the scripted fake Provider, which the screenshot run uses in place of a real model.
 
 ![Onboarding form in the side panel asking for a resume, name, email and phone before scanning](docs/readme/onboarding.png)
 
@@ -118,7 +118,7 @@ npm test
 
 Expect: `Test Files  53 passed (53)` and `Tests  866 passed (866)`.
 
-The browser tests need Playwright's Chromium once, then drive a headless Chromium with the extension and a real host process wired to fake CLIs:
+The browser tests need Playwright's Chromium once, then drive a headless Chromium with the extension and a real host process whose AI calls a scripted fake Provider answers, so neither CLI needs to be installed:
 
 ```bash
 npx playwright install chromium
@@ -160,8 +160,7 @@ The ATS is read from the page address: the hosted board's domain, or a `gh_jid` 
 | --- | --- | --- | --- |
 | `JFF_HOME` | Optional | Directory the host reads `config.json` from and keeps its database and log in. Default `~/.job-form-filler`. The installer ignores it | Any writable directory path |
 | `JFF_TEST_SEAM` | Optional, build time | `1` builds the test seam the browser tests drive. Never use it for a real install | `1` or unset |
-| `JFF_FAKE_CLAUDE_MODE` | Optional, tests only | Mode of the fake `claude` in `e2e/bin`: `ok`, `salary`, `not_authed`, `rate_limit`, `garbage` | One of those values |
-| `JFF_FAKE_CODEX_MODE` | Optional, tests only | Mode of the fake `codex` in `e2e/bin`: `ok`, `not_authed`, `rate_limit`, `timeout` | One of those values |
+| `JFF_FAKE_PROVIDER_SCRIPT` | Optional, tests only | Path of the module whose default export is the scripted fake Provider's script. Only the browser tests' host entry, `host/testing/jffFakeMail/host.mjs`, reads it, and the browser tests set it themselves. The shipped host ignores it | A path to a JavaScript module |
 
 Per-task model ids can be overridden under `models` in `~/.job-form-filler/config.json`; the defaults live in `host/src/llm/models.ts`.
 
@@ -210,7 +209,7 @@ flowchart LR
 | `host/src/db/` | SQLite schema and repositories |
 | `host/scripts/install.mjs` | Installer: wrapper script, host config, Chrome manifest |
 | `shared/src/` | Message schemas in zod, the twenty-three Known keys, text normalisation |
-| `e2e/` | Playwright specs, fake `claude` and `codex`, fixture forms |
+| `e2e/` | Playwright specs, the bridge that starts the host on the fake Provider, fixture forms |
 | `scripts/` | The private-data guard, the capture sanitiser and the live probe |
 | `docs/` | ADRs, specs, plans, and the README image script |
 

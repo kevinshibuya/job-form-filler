@@ -12,8 +12,8 @@ import { startHost } from '../../e2e/hostBridge'
 /**
  * Takes the README images from the repo's own synthetic fixture form
  * (e2e/fixtures/greenhouse-apply/fixture-form.html), a throwaway Chromium
- * profile and a real host process wired to the fake `claude` and `codex` in
- * e2e/bin. The persona is the e2e one (Ada Lovelace). Nothing touches a real
+ * profile and a real host process started from the test-only entry, whose
+ * AI calls the scripted fake Provider answers. The persona is the e2e one (Ada Lovelace). Nothing touches a real
  * Chrome profile or ~/.job-form-filler.
  *
  * Every image is a 1280 px wide composite at 2x, cropped to its subject. The
@@ -73,7 +73,7 @@ async function panelShot(panel: Page): Promise<Buffer> {
 
 test('README images', async () => {
   const fixtures = await startFixtureServer()
-  const host = await startHost({ mode: 'ok' })
+  const host = await startHost()
   const ext = await launchDark()
   try {
     // Onboarding wall: an empty profile and no resume.
