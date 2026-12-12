@@ -1,0 +1,70 @@
+{
+  "claude": {
+    "success": {
+      "file": "claude/success.jsonl",
+      "provenance": "recorded"
+    },
+    "stream": {
+      "file": "claude/stream.jsonl",
+      "provenance": "recorded"
+    },
+    "schema": {
+      "file": "claude/schema.jsonl",
+      "provenance": "recorded"
+    },
+    "signed-out": {
+      "file": "claude/signed-out.jsonl",
+      "provenance": "recorded"
+    },
+    "account": {
+      "file": "claude/account.jsonl",
+      "provenance": "recorded"
+    },
+    "models": {
+      "file": "claude/models.jsonl",
+      "provenance": "recorded"
+    },
+    "limits": {
+      "file": "claude/limits.jsonl",
+      "provenance": "recorded"
+    },
+    "at-limit": {
+      "file": "claude/at-limit.jsonl",
+      "provenance": "written"
+    }
+  },
+  "codex": {
+    "account": {
+      "file": "codex/account.jsonl",
+      "provenance": "recorded"
+    },
+    "models": {
+      "file": "codex/models.jsonl",
+      "provenance": "recorded"
+    },
+    "limits": {
+      "file": "codex/limits.jsonl",
+      "provenance": "recorded"
+    },
+    "success": {
+      "file": "codex/success.jsonl",
+      "provenance": "recorded"
+    },
+    "stream": {
+      "file": "codex/stream.jsonl",
+      "provenance": "recorded"
+    },
+    "schema": {
+      "file": "codex/schema.jsonl",
+      "provenance": "recorded"
+    },
+    "signed-out": {
+      "file": "codex/signed-out.jsonl",
+      "provenance": "recorded"
+    },
+    "at-limit": {
+      "file": "codex/at-limit.jsonl",
+      "provenance": "written"
+    }
+  }
+}

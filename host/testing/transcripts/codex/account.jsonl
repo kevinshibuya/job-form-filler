@@ -1,0 +1,7 @@
+{"dir":"out","msg":{"id":1,"method":"initialize","params":{"clientInfo":{"name":"jff-research","version":"0.0.0"},"capabilities":{"experimentalApi":true}}}}
+{"dir":"in","msg":{"id":1,"result":{"userAgent":"jff-research/0.177.1 (Mac OS 15.8.3; arm64) unknown (jff-research; 0.0.0)","codexHome":"/tmp/jff-research/hostile-codex","platformFamily":"unix","platformOs":"macos"}}}
+{"dir":"out","msg":{"method":"initialized"}}
+{"dir":"out","msg":{"id":2,"method":"account/read","params":{}}}
+{"dir":"in","msg":{"method":"remoteControl/status/changed","params":{"status":"disabled","serverName":"Luizas-MacBook-Air-2.local","installationId":"94e3aae2-7b48-4c40-a7c2-f3d7a60efab8","environmentId":null},"emittedAtMs":1797117146264}}
+{"dir":"in","msg":{"method":"account/updated","params":{"authMode":"chatgpt","planType":"redacted-plan","reason":"workspaceRoutingReady"},"emittedAtMs":1797117147182}}
+{"dir":"in","msg":{"id":2,"result":{"account":{"type":"chatgpt","email":"ada@example.com","planType":"redacted-plan","workspaceName":null},"userId":"00000000-0000-0000-0000-000000000000","requiresOpenaiAuth":true,"workspaceRouting":{"chatgptAccountId":"00000000-0000-0000-0000-000000000000","backendOrigin":"https://chatgpt.com","accountRoutingOverride":"NO_CONSTRAINT"}}}}
