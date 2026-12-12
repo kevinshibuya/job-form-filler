@@ -27,3 +27,6 @@ Accommodation needs stay the user's to answer, decided by a rule on the Field's
 label and never by the model. A choice Control with nothing stored is not
 opened by this decision, and ADR 0008 still governs it. ADR 0006 holds: Mapping
 returns no value.
+
+Amended 2026-12-12. ADR 0015 opens a choice Control with nothing stored to a
+Fact pick, under the support rule set here.

@@ -14,3 +14,8 @@ shown as proposed and is never filled without the user accepting it. Growing
 synonym rules by hand cannot keep up with employer-written Options, and letting
 the model write text would break ADR 0006, so the model chooses among what the
 page already offers and nothing else.
+
+Amended 2026-12-12. ADR 0015 adds a second case, the Fact pick: on a Field with
+no stored Value identified, the model may point at the Options that stored facts
+about the user support. The rule above still governs a Field whose stored Value
+is identified.
