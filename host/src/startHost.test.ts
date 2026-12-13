@@ -61,7 +61,8 @@ function fakeRegistry(events: string[]): { registry: DriverRegistry; built: Prov
   const factory = (spec: ProviderSpec): ProviderDriver => {
     built.push(spec)
     return {
-      run: async (req) => ({ reply: req.schema.parse({ email: 'ada@example.com' }), model: req.model, usage: UNKNOWN_USAGE, durationMs: 1 }),
+      // A fact extraction reply: every key its schema names, null but the email.
+      run: async (req) => ({ reply: { ...Object.fromEntries(Object.keys(req.schema.properties as object).map((k) => [k, null])), email: 'ada@example.com' }, model: req.model, usage: UNKNOWN_USAGE, durationMs: 1 }),
       readAccount: async () => ({ installed: true, signedIn: true, detail: `${spec.kind} in`, accountType: null, plan: null }),
       listModels: async () => [],
       readLimits: () => readLimitsSafely(undefined),

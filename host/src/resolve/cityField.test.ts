@@ -3,7 +3,7 @@ import type { EnumField, Resolution, WidgetKind } from '@jff/shared'
 import type Database from 'better-sqlite3'
 import { openDb, setProfile } from '../db/repos.js'
 import { handleRequest, type HandlerDeps } from '../handlers.js'
-import { aiOn, scriptedProvider } from '../testing/fakeAi.js'
+import { mappingReply, aiOn, scriptedProvider } from '../testing/fakeAi.js'
 
 // Ticket #32: the Resolution of a `city` Field whose Control is a type-to-search
 // dropdown carries the names of the stored country beside the city, so the Fill
@@ -32,7 +32,7 @@ beforeEach(() => {
     })
   deps = {
     db,
-    ai: aiOn(scriptedProvider({ tasks: { mapping: ({ prompt }) => ({ reply: mapping(prompt) }) } })),
+    ai: aiOn(scriptedProvider({ tasks: { mapping: ({ prompt }) => ({ reply: mappingReply(mapping(prompt)) }) } })),
     config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt', models: {} },
     selfCheckFn: async () => { throw new Error('not used') },
   }

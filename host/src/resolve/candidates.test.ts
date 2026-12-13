@@ -3,7 +3,7 @@ import type Database from 'better-sqlite3'
 import type { EnumField, Resolution, WidgetKind } from '@jff/shared'
 import { openDb, setAnswerBank, setProfile } from '../db/repos.js'
 import { handleRequest, type HandlerDeps } from '../handlers.js'
-import { aiOn, scriptedProvider } from '../testing/fakeAi.js'
+import { mappingReply, aiOn, scriptedProvider } from '../testing/fakeAi.js'
 
 // Ticket #26: a Resolution carries the candidate words of its Value, by Known
 // key. Every test sends a Resolution request through the host's request
@@ -31,7 +31,7 @@ beforeEach(() => {
     })
   deps = {
     db,
-    ai: aiOn(scriptedProvider({ tasks: { mapping: ({ prompt }) => ({ reply: mapping(prompt) }) } })),
+    ai: aiOn(scriptedProvider({ tasks: { mapping: ({ prompt }) => ({ reply: mappingReply(mapping(prompt)) }) } })),
     config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt', models: {} },
     selfCheckFn: async () => { throw new Error('not used') },
   }

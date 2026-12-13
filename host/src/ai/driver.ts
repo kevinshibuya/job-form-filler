@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { HOST_ERROR_KINDS, type HostErrorKind, type Task } from '@jff/shared'
+import type { JsonSchema } from './replySchemas.js'
 
 /**
  * The Provider driver (spec #120): the one interface the Native host uses to
@@ -27,21 +28,23 @@ export interface Usage {
 }
 export const UNKNOWN_USAGE: Usage = Object.freeze({ input: null, cached: null, output: null })
 
-export interface RunRequest<T> {
+export interface RunRequest {
   task: Task
   prompt: string
   model: string
   /** null: the model's own default effort. */
   effort: string | null
-  schema: z.ZodType<T>
+  /** The Task's reply schema, as the JSON Schema the runtime holds the reply to. */
+  schema: JsonSchema
   /** null: the driver's own default budget. */
   timeoutMs: number | null
   /** Called with reply text as it is written, by a driver that can. */
   onText?: (text: string) => void
 }
 
-export interface RunResult<T> {
-  reply: T
+export interface RunResult {
+  /** As the runtime returned it: the AI caller checks it against the Task's schema. */
+  reply: unknown
   /** The model that served the reply. */
   model: string
   usage: Usage
@@ -79,7 +82,7 @@ export type LimitWindows =
 
 export interface ProviderDriver {
   /** One attempt. Never retries. A failure throws an AiCallError. */
-  run<T>(req: RunRequest<T>): Promise<RunResult<T>>
+  run(req: RunRequest): Promise<RunResult>
   readAccount(): Promise<AccountReading>
   listModels(): Promise<ModelInfo[]>
   /** Never throws: see readLimitsSafely. */

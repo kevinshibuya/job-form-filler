@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import type Database from 'better-sqlite3'
 import { openDb, setProfile, getProfile, getAnswerBank, getSelector, getLearnedMapping, upsertAnswer } from './db/repos.js'
 import { handleRequest, type HandlerDeps } from './handlers.js'
-import { aiOn, scriptedProvider, type FakeOutcome, type FakeProvider } from './testing/fakeAi.js'
+import { factsReply, mappingReply, aiOn, scriptedProvider, type FakeOutcome, type FakeProvider } from './testing/fakeAi.js'
 import { HostRequestSchema, type Task } from '@jff/shared'
 import { resolveModels } from './llm/models.js'
 import { log } from './log.js'
@@ -133,10 +133,10 @@ describe('handleRequest', () => {
   })
 
   it('passes the generate description through to the prompt, fenced', async () => {
-    queue('generate', { reply: { draft: 'ok' } })
+    queue('generate', { reply: { draft: 'ok', missing: null } })
     // Task 9: generate pipes the writer's Draft through the Draft check before
     // returning, so the result reflects the check's reply.
-    queue('reviewDraft', { reply: { draft: 'ok' } })
+    queue('reviewDraft', { reply: { draft: 'ok', unsupported: [] } })
     const r = await handleRequest(deps, {
       requestId: 'gen1', method: 'generate',
       params: {
@@ -152,8 +152,8 @@ describe('handleRequest', () => {
   })
 
   it('pipes the writer\'s Draft through the Draft check and returns the sanitized checked Draft', async () => {
-    queue('generate', { reply: { draft: 'claude draft' } })
-    queue('reviewDraft', { reply: { draft: 'reviewed draft — tight.' } })
+    queue('generate', { reply: { draft: 'claude draft', missing: null } })
+    queue('reviewDraft', { reply: { draft: 'reviewed draft — tight.', unsupported: [] } })
     const r = await handleRequest(deps, genReq('gen-r1'))
     // sanitizeDraft applies to the FINAL text: the reviewer's spaced em-dash is scrubbed.
     expect(r).toMatchObject({ ok: true, result: { draft: 'reviewed draft, tight.' } })
@@ -170,7 +170,7 @@ describe('handleRequest', () => {
       { error: 'rate_limit', message: 'at its limit' },
     ]
     for (let i = 0; i < failures.length; i++) {
-      queue('generate', { reply: { draft: 'claude draft' } })
+      queue('generate', { reply: { draft: 'claude draft', missing: null } })
       queue('reviewDraft', failures[i]!)
       const r = await handleRequest(deps, genReq(`gen-fb-${i}`)) // unique ids — the response cache replays repeats
       expect(r).toMatchObject({ ok: true, result: { draft: 'claude draft' } })
@@ -178,7 +178,7 @@ describe('handleRequest', () => {
   })
 
   it('carries the Draft and a sentence the Draft check flags as a warning', async () => {
-    queue('generate', { reply: { draft: 'claude draft' } })
+    queue('generate', { reply: { draft: 'claude draft', missing: null } })
     queue('reviewDraft', { reply: {
       draft: 'I would enjoy this role. I do not need any accommodations.',
       unsupported: ['I do not need any accommodations.'],
@@ -192,7 +192,7 @@ describe('handleRequest', () => {
   })
 
   it('quotes a flagged sentence that differs from the Draft only in spacing or in a dash the clean-up rewrote', async () => {
-    queue('generate', { reply: { draft: 'claude draft' } })
+    queue('generate', { reply: { draft: 'claude draft', missing: null } })
     queue('reviewDraft', { reply: {
       draft: 'I can start soon — next month works. I do not need any accommodations.',
       unsupported: ['I can start soon — next month works.', 'I do not  need any\naccommodations .'],
@@ -205,7 +205,7 @@ describe('handleRequest', () => {
   })
 
   it('drops a flagged sentence the Draft does not contain', async () => {
-    queue('generate', { reply: { draft: 'claude draft' } })
+    queue('generate', { reply: { draft: 'claude draft', missing: null } })
     queue('reviewDraft', { reply: {
       draft: 'I would enjoy this role. I do not need any accommodations.',
       unsupported: ['I have no disability.', 'I do not need any accommodations.'],
@@ -213,33 +213,33 @@ describe('handleRequest', () => {
     const r = await handleRequest(deps, genReq('gen-w3'))
     expect(r).toMatchObject({ ok: true, result: { unsupportedClaims: ['I do not need any accommodations.'] } })
 
-    queue('generate', { reply: { draft: 'claude draft' } })
+    queue('generate', { reply: { draft: 'claude draft', missing: null } })
     queue('reviewDraft', { reply: { draft: 'I would enjoy this role.', unsupported: ['I have no disability.'] } })
     const only = await handleRequest(deps, genReq('gen-w4'))
     expect(only).toEqual({ requestId: 'gen-w4', ok: true, result: { draft: 'I would enjoy this role.', model: WRITER } })
   })
 
   it('gives no warning when the Draft check flags nothing, or replies in the old shape', async () => {
-    queue('generate', { reply: { draft: 'claude draft' } })
+    queue('generate', { reply: { draft: 'claude draft', missing: null } })
     queue('reviewDraft', { reply: { draft: 'I would enjoy this role.', unsupported: [] } })
     expect(await handleRequest(deps, genReq('gen-w5')))
       .toEqual({ requestId: 'gen-w5', ok: true, result: { draft: 'I would enjoy this role.', model: WRITER } })
 
-    queue('generate', { reply: { draft: 'claude draft' } })
-    queue('reviewDraft', { reply: { draft: 'I would enjoy this role.' } })
+    queue('generate', { reply: { draft: 'claude draft', missing: null } })
+    queue('reviewDraft', { reply: { draft: 'I would enjoy this role.', unsupported: [] } })
     expect(await handleRequest(deps, genReq('gen-w6')))
       .toEqual({ requestId: 'gen-w6', ok: true, result: { draft: 'I would enjoy this role.', model: WRITER } })
   })
 
   it('returns the unchecked Draft with no unsupported-claim warning when the Draft check fails', async () => {
-    queue('generate', { reply: { draft: 'I do not need any accommodations.' } })
+    queue('generate', { reply: { draft: 'I do not need any accommodations.', missing: null } })
     queue('reviewDraft', { error: 'timeout', message: 'codex exec exceeded 120000ms' })
     expect(await handleRequest(deps, genReq('gen-w7')))
       .toEqual({ requestId: 'gen-w7', ok: true, result: { draft: 'I do not need any accommodations.', model: WRITER } })
   })
 
   it('a Draft check that times out is attempted once, and the Draft ships unchecked', async () => {
-    queue('generate', { reply: { draft: 'I would enjoy this role.' } })
+    queue('generate', { reply: { draft: 'I would enjoy this role.', missing: null } })
     queue('reviewDraft', { error: 'timeout', message: 'codex exec exceeded 120000ms' })
     expect(await handleRequest(deps, genReq('gen-once')))
       .toEqual({ requestId: 'gen-once', ok: true, result: { draft: 'I would enjoy this role.', model: WRITER } })
@@ -253,12 +253,11 @@ describe('handleRequest', () => {
     expect(provider.callsOf('reviewDraft')).toEqual([])
   })
 
-  it('facts.extract maps CV text onto the closed key set, stripping unknown keys', async () => {
-    queue('factsExtract', { reply: { email: 'k@x.com', ssn: '123', salary: ' R$ 18k ' } })
+  it('facts.extract maps CV text onto the closed key set, and stores nothing for a key the Resume does not state', async () => {
+    queue('factsExtract', { reply: factsReply({ email: 'ada@example.com', salary: ' R$ 18k ' }) })
     const r = await handleRequest(deps, { requestId: 'fx1', method: 'facts.extract', params: { cvText: 'CV BODY' } })
-    expect(r).toMatchObject({ ok: true, result: { email: 'k@x.com', salary: 'R$ 18k' } })
-    const result = (r as { result: Record<string, string> }).result
-    expect('ssn' in result).toBe(false)
+    expect(r).toMatchObject({ ok: true, result: { email: 'ada@example.com', salary: 'R$ 18k' } })
+    expect(Object.keys((r as { result: Record<string, string> }).result).sort()).toEqual(['email', 'salary'])
     expect(promptOf('factsExtract')).toContain('CV BODY')
   })
 })
@@ -306,14 +305,14 @@ describe('applied.* (A1)', () => {
   })
 
   it('facts.extract runs one fact extraction on claude-opus-5-5 with the 240s budget, and no other call', async () => {
-    queue('factsExtract', { reply: { email: 'k@x.com' } })
+    queue('factsExtract', { reply: factsReply({ email: 'ada@example.com' }) })
     const r = await handleRequest(deps, { requestId: 'f1', method: 'facts.extract', params: { cvText: 'CV text' } })
     expect(r.ok).toBe(true)
     expect(provider.calls.map((c) => [c.task, c.model, c.timeoutMs])).toEqual([['factsExtract', 'claude-opus-5-5', 240_000]])
   })
 
   it('resolve.mapping runs one Mapping on claude-opus-5-5 with the 240s budget, and no other call', async () => {
-    queue('mapping', { reply: [{ ref: '0:1', decision: 'custom', knownKey: null, answerId: null }] })
+    queue('mapping', { reply: mappingReply([{ ref: '0:1', decision: 'custom', knownKey: null, answerId: null }]) })
     const r = await handleRequest(deps, {
       requestId: 'r1', method: 'resolve.mapping',
       params: {
@@ -430,7 +429,7 @@ describe('the Scan\'s ATS on a Resolution request (spec #41)', () => {
   })
 
   it('names the ATS on the Mapping request\'s log line too', async () => {
-    queue('mapping', { reply: [{ ref: '0:0', decision: 'custom', knownKey: null, answerId: null }] })
+    queue('mapping', { reply: mappingReply([{ ref: '0:0', decision: 'custom', knownKey: null, answerId: null }]) })
     const r = await handleRequest(deps, HostRequestSchema.parse({ requestId: crypto.randomUUID(), method: 'resolve.mapping', params: { ...params, ats: 'lever' } }))
     expect(r.ok).toBe(true)
     expect(vi.mocked(log).mock.calls.filter((c) => c[1] === 'resolve.mapping'))
@@ -442,8 +441,8 @@ describe('every AI call names its Task (spec #120)', () => {
   /** Every Task answered in its shape. */
   const answeringEveryTask = () => scriptedProvider({
     tasks: {
-      factsExtract: { reply: {} }, mapping: { reply: [] }, optionPick: { reply: { position: null } }, applyAddressPick: { reply: { position: null } },
-      generate: { reply: { draft: 'A Draft.' } }, reviewDraft: { reply: { draft: 'A Draft.', unsupported: [] } },
+      factsExtract: { reply: factsReply() }, mapping: { reply: mappingReply([]) }, optionPick: { reply: { position: null } }, applyAddressPick: { reply: { position: null } },
+      generate: { reply: { draft: 'A Draft.', missing: null } }, reviewDraft: { reply: { draft: 'A Draft.', unsupported: [] } },
       applicationEmail: { reply: { subject: 'Application', body: 'Hello.', links: [] } }, applicationEmailCheck: { reply: { draft: 'Hello.', unsupported: [] } },
     },
   })

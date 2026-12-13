@@ -24,7 +24,7 @@ beforeEach(() => {
   db = openDb(':memory:')
   setProfile(db, { fullName: 'Ada Lovelace', email: 'ada@example.com', phone: '+15550100' })
   checkReply = { draft: DRAFT, unsupported: [] }
-  provider = scriptedProvider({ tasks: { generate: { reply: { draft: DRAFT } }, reviewDraft: () => ({ reply: checkReply }) } })
+  provider = scriptedProvider({ tasks: { generate: { reply: { draft: DRAFT, missing: null } }, reviewDraft: () => ({ reply: checkReply }) } })
   deps = {
     db,
     ai: aiOn(provider),

@@ -23,7 +23,7 @@ const DRAFT = 'Yes, I can be on site one day a week.'
 beforeEach(() => {
   db = openDb(':memory:')
   setProfile(db, { fullName: 'Ada Lovelace', email: 'ada@example.com', phone: '+15550100' })
-  provider = scriptedProvider({ tasks: { generate: { reply: { draft: DRAFT } }, reviewDraft: { reply: { draft: DRAFT, unsupported: [] } } } })
+  provider = scriptedProvider({ tasks: { generate: { reply: { draft: DRAFT, missing: null } }, reviewDraft: { reply: { draft: DRAFT, unsupported: [] } } } })
   deps = {
     db,
     ai: aiOn(provider),

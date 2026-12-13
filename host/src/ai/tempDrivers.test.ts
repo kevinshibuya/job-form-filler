@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod'
+import { REPLY_SCHEMAS } from './replySchemas.js'
 import { ClaudeError } from '../llm/claudeCli.js'
 import { CodexError } from '../llm/codexCli.js'
 import { AiCallError, type ProviderSpec } from './driver.js'
@@ -21,7 +22,7 @@ const NOW = new Date('2026-07-27T12:00:00Z')
 const io = (over: Partial<TempAccountIo> = {}): TempAccountIo =>
   ({ fileExists: () => true, readAuthCache: () => null, writeAuthEntry: vi.fn(), now: () => NOW, ...over })
 
-const req = { task: 'mapping' as const, prompt: 'p', model: 'claude-opus-5-5', effort: null, schema: z.unknown(), timeoutMs: 240_000 }
+const req = { task: 'mapping' as const, prompt: 'p', model: 'claude-opus-5-5', effort: null, schema: REPLY_SCHEMAS.mapping.json, timeoutMs: 240_000 }
 
 describe('a temporary driver runs one attempt', () => {
   it('calls its runner once, with the runner\'s own retry off, and reports the requested model and unknown Usage', async () => {
@@ -29,8 +30,16 @@ describe('a temporary driver runs one attempt', () => {
     const driver = createTempClaudeDriver(CLAUDE, { io: io(), runner: { complete } })
     const out = await driver.run(req)
     expect(complete).toHaveBeenCalledTimes(1)
-    expect(complete.mock.calls[0]).toEqual(['p', req.schema, { model: 'claude-opus-5-5', retryTransient: false, timeoutMs: 240_000 }])
+    expect(complete.mock.calls[0]?.[0]).toBe('p')
+    expect(complete.mock.calls[0]?.[2]).toEqual({ model: 'claude-opus-5-5', retryTransient: false, timeoutMs: 240_000 })
     expect(out).toMatchObject({ reply: { ok: 1 }, model: 'claude-opus-5-5', usage: { input: null, cached: null, output: null } })
+  })
+
+  it('hands the runner a check that takes any JSON, leaving the reply schema to the AI caller', async () => {
+    const complete = vi.fn(async () => [])
+    await createTempClaudeDriver(CLAUDE, { io: io(), runner: { complete } }).run(req)
+    const check = complete.mock.calls[0]![1] as z.ZodType<unknown>
+    expect(check.safeParse([{ not: 'a Mapping entry' }]).success).toBe(true)
   })
 
   it('leaves the budget to the runner when the call names none', async () => {

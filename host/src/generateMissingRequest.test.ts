@@ -73,7 +73,7 @@ describe('A generate reply names what is missing', () => {
   })
 
   it('has no such field when the writer named no gap, or an empty one', async () => {
-    for (const reply of [{ draft: DRAFT }, { draft: DRAFT, missing: '' }, { draft: DRAFT, missing: '   ' }, { draft: DRAFT, missing: null }]) {
+    for (const reply of [{ draft: DRAFT, missing: '' }, { draft: DRAFT, missing: '   ' }, { draft: DRAFT, missing: null }]) {
       writerReply = reply
       const result = resultOf(await generate())
       expect(result, JSON.stringify(reply)).not.toHaveProperty('missing')

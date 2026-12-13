@@ -5,7 +5,7 @@ import { yesNoCandidates, type EnumField, type FieldHandle, type Resolution, typ
 import type Database from 'better-sqlite3'
 import { getAnswerBank, openDb, setAnswerBank, setProfile } from '../db/repos.js'
 import { handleRequest, type HandlerDeps } from '../handlers.js'
-import { aiOn, scriptedProvider, type FakeProvider } from '../testing/fakeAi.js'
+import { mappingReply, aiOn, scriptedProvider, type FakeProvider } from '../testing/fakeAi.js'
 
 // Ticket #29: work authorization is the list of countries where the user may
 // work, and authorization, sponsorship and residence questions are answered
@@ -38,8 +38,8 @@ beforeEach(() => {
     })
   provider = scriptedProvider({
     tasks: {
-      mapping: ({ prompt }) => ({ reply: mapping(prompt) }),
-      generate: { reply: { draft: 'A draft.' } },
+      mapping: ({ prompt }) => ({ reply: mappingReply(mapping(prompt)) }),
+      generate: { reply: { draft: 'A draft.', missing: null } },
       reviewDraft: { reply: { draft: 'A draft.', unsupported: [] } },
     },
   })

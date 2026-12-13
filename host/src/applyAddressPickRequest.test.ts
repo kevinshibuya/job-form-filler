@@ -6,6 +6,7 @@ import type Database from 'better-sqlite3'
 import type { ApplyAddressPickParams, HostRequest, HostResponse } from '@jff/shared'
 import { openDb, setProfile } from './db/repos.js'
 import { handleRaw, handleRequest, type HandlerDeps } from './handlers.js'
+import { aiAnswering } from './testing/stubDriver.js'
 import { aiOn, scriptedProvider, type FakeProvider } from './testing/fakeAi.js'
 import { resolveModels } from './llm/models.js'
 
@@ -61,7 +62,7 @@ const promptSent = (): string => provider.callsOf('applyAddressPick')[0]!.prompt
 
 describe('applyAddress.pick', () => {
   it('answers with the position of the candidate the model pointed at, and no address in any field', async () => {
-    provider.script.tasks = { applyAddressPick: { reply: { position: 1, address: 'jobs@example.org', text: 'jobs@example.org' } } }
+    provider.script.tasks = { applyAddressPick: { reply: { position: 1 } } }
     const r = await pick(CAREERS)
     if (!r.ok) throw new Error('failed')
     expect(r.result).toEqual({ position: 1 })
@@ -81,8 +82,10 @@ describe('applyAddress.pick', () => {
     ['an address beside no position', { address: 'careers@example.org' }],
     ['a fraction', { position: 0.5 }],
     ['written text', 'jobs@example.org'],
+    ['a position beside an address', { position: 1, address: 'jobs@example.org', text: 'jobs@example.org' }],
   ])('refuses %s and answers none', async (_what, reply) => {
-    provider.script.tasks = { applyAddressPick: { reply } }
+    // A driver that enforces nothing: what is refused here is the Native host's doing.
+    deps = { ...deps, ai: aiAnswering(reply).ai }
     const r = await pick(CAREERS)
     if (!r.ok) throw new Error('failed')
     expect(r.result).toEqual({ position: null })

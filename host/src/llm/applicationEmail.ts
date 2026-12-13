@@ -1,7 +1,7 @@
-import { z } from 'zod'
 import { EMAIL_LINK_KEYS, type EmailDraftResult, type EmailLanguage, type EmailLinkKey } from '@jff/shared'
 import type { AiCaller } from '../ai/aiCaller.js'
 import { AiCallError } from '../ai/driver.js'
+import type { TaskReply } from '../ai/replySchemas.js'
 import { claimsInDraft } from './draftCheck.js'
 import { CAPS, UNTRUSTED_PREAMBLE, fence } from './fence.js'
 import { aboutMeBlock, sanitizeDraft, type GenerationInput } from './generate.js'
@@ -69,16 +69,10 @@ const DRAFT_CHECK_QUESTION: Record<EmailLanguage, string> = {
 
 const hasPageSubject = (s: string | null): s is string => s !== null && s.trim() !== ''
 
-/** The writer's reply. The links are strings here and filtered to the three
- *  link Known keys after, so one stray key does not cost the Draft. */
-interface WriterReply { body: string; subject?: string; links?: string[] | null }
-
-function replySchema(askSubject: boolean): z.ZodType<WriterReply> {
-  const links = z.array(z.string()).nullish()
-  return askSubject
-    ? z.object({ body: z.string().min(1), subject: z.string().min(1), links })
-    : z.object({ body: z.string().min(1), links })
-}
+/** The writer's reply: one shape whether or not the page gave a subject
+ *  (ai/replySchemas.ts). The links are strings there and filtered to the
+ *  three link Known keys after, so one stray key does not cost the Draft. */
+type WriterReply = TaskReply<'applicationEmail'>
 
 export function buildApplicationEmailPrompt(input: ApplicationEmailInput): string {
   const askSubject = !hasPageSubject(input.pageSubject)
@@ -108,7 +102,7 @@ export function buildApplicationEmailPrompt(input: ApplicationEmailInput): strin
     fence('job_post', input.jobText, CAPS.jobText),
     ...(askSubject ? [] : [
       '',
-      'The posting sets the email\'s subject itself. It is used as it is; you write none:',
+      'The posting sets the email\'s subject itself. It is used as it is; you write none, and set "subject" to null:',
       fence('email_subject', input.pageSubject ?? '', CAPS.label),
     ]),
     ...(instruction === '' ? [] : [
@@ -133,7 +127,7 @@ export function buildApplicationEmailPrompt(input: ApplicationEmailInput): strin
     '',
     askSubject
       ? 'Return {"subject": "...", "body": "...", "links": ["..."]}.'
-      : 'Return {"body": "...", "links": ["..."]}.',
+      : 'Return {"subject": null, "body": "...", "links": ["..."]}.',
   ].join('\n')
 }
 
@@ -184,13 +178,23 @@ export function linkAndAddressSentences(prose: string): string[] {
     .filter((s) => s !== '' && (URL_RE.test(s) || ADDRESS_RE.test(s)))
 }
 
+/** The writer's subject as one line, capped. */
+function subjectLine(reply: WriterReply): string {
+  return (reply.subject ?? '').replace(/\s+/g, ' ').trim().slice(0, SUBJECT_MAX)
+}
+
 /** Draft one Application email: the writer, the Draft check, then the body
  *  assembled from the store. */
 export async function draftApplicationEmail(
   ai: AiCaller, input: ApplicationEmailInput, profile: Readonly<Record<string, string>>,
 ): Promise<EmailDraftResult> {
   const askSubject = !hasPageSubject(input.pageSubject)
-  const { value: reply, model } = await ai.call('applicationEmail', buildApplicationEmailPrompt(input), replySchema(askSubject))
+  const { value: reply, model, usage } = await ai.call('applicationEmail', buildApplicationEmailPrompt(input))
+  // A subject the page gave wins over the writer's. With none from the page,
+  // the writer's is the subject, and a reply that gives none is unusable.
+  if (askSubject && (reply.subject === null || reply.subject === '')) {
+    throw new AiCallError('invalid_output', 'the Application email writer wrote no subject, and the page gave none', usage, 'applicationEmail')
+  }
   const requested = (reply.links ?? []).filter((k): k is EmailLinkKey => (EMAIL_LINK_KEYS as readonly string[]).includes(k))
   const drafted = sanitizeDraft(reply.body)
 
@@ -223,6 +227,6 @@ export async function draftApplicationEmail(
   const { body, missingLinks } = assembleApplicationEmail(prose, requested, profile, input.language)
   const subject = hasPageSubject(input.pageSubject)
     ? input.pageSubject
-    : (reply.subject ?? '').replace(/\s+/g, ' ').trim().slice(0, SUBJECT_MAX)
+    : subjectLine(reply)
   return { subject, body, model, language: input.language, missingLinks, unsupportedClaims: flagged, unchecked }
 }

@@ -1,15 +1,15 @@
-import { z } from 'zod'
 import { createFakeProvider, createGate, type FakeScript } from '../../testing/jffFakeMail/provider.mjs'
 import { describeDriverContract } from '../testing/driverContract.js'
 import type { RunRequest } from './driver.js'
+import { REPLY_SCHEMAS } from './replySchemas.js'
 
 // The Provider driver contract (spec #120, testing seam 3), run against the
 // scripted fake Provider. The real drivers run the same cases on their
 // recorded transcripts.
 
-const request = (over: Partial<RunRequest<unknown>> = {}): RunRequest<unknown> => ({
+const request = (over: Partial<RunRequest> = {}): RunRequest => ({
   task: 'generate', prompt: 'Write the Draft for Ada Lovelace.', model: 'claude-opus-5-5', effort: null,
-  schema: z.object({ draft: z.string() }), timeoutMs: null, ...over,
+  schema: REPLY_SCHEMAS.generate.json, timeoutMs: null, ...over,
 })
 
 const fake = (script: FakeScript) => createFakeProvider(script)
@@ -18,9 +18,9 @@ describeDriverContract('the scripted fake Provider', {
   async success() {
     const usage = { input: 120, cached: 30, output: 45 }
     return {
-      driver: fake({ tasks: { generate: { reply: { draft: 'Hello.' }, model: 'claude-opus-5-5', usage, durationMs: 900 } } }),
+      driver: fake({ tasks: { generate: { reply: { draft: 'Hello.', missing: null }, model: 'claude-opus-5-5', usage, durationMs: 900 } } }),
       request: request(),
-      expected: { reply: { draft: 'Hello.' }, model: 'claude-opus-5-5', usage },
+      expected: { reply: { draft: 'Hello.', missing: null }, model: 'claude-opus-5-5', usage },
     }
   },
 
@@ -28,7 +28,7 @@ describeDriverContract('the scripted fake Provider', {
     const gate = createGate()
     const pieces = ['I have ', 'built ', 'payment rails.']
     return {
-      driver: fake({ tasks: { generate: { reply: { draft: pieces.join('') }, text: pieces, gate } } }),
+      driver: fake({ tasks: { generate: { reply: { draft: pieces.join(''), missing: null }, text: pieces, gate } } }),
       request: request(),
       pieces,
       release: () => gate.release(),
@@ -65,6 +65,6 @@ describeDriverContract('the scripted fake Provider', {
   },
 
   async held() {
-    return { driver: fake({ tasks: { generate: { reply: { draft: 'never' }, gate: createGate() } } }), request: request() }
+    return { driver: fake({ tasks: { generate: { reply: { draft: 'never', missing: null }, gate: createGate() } } }), request: request() }
   },
 })

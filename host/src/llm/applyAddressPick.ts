@@ -1,9 +1,9 @@
-import { z } from 'zod'
 import {
   ADDRESS_CONTEXTS_MAX, ADDRESS_SENTENCE_MAX, APPLY_CANDIDATES_MAX, APPLY_PICK_JOB_TEXT_MAX,
   type AddressContext, type ApplyAddressCandidate,
 } from '@jff/shared'
-import type { AiCallContext, AiCaller } from '../ai/aiCaller.js'
+import { isUnfitReply, type AiCallContext, type AiCaller } from '../ai/aiCaller.js'
+import type { TaskReply } from '../ai/replySchemas.js'
 import { CAPS, UNTRUSTED_PREAMBLE, fence } from './fence.js'
 
 /** What the Apply address pick is shown: the page's candidates with their
@@ -18,14 +18,6 @@ export interface ApplyAddressPickInput {
 
 /** The longest an address may be (RFC 5321's path limit). */
 const ADDRESS_MAX = 254
-
-/**
- * ANTI-FABRICATION INVARIANT, structural form (ADR 0006, ADR 0008).
- * The model answers a position and nothing else: the schema has no address
- * property and zod strips unknown keys. A position is turned back into one of
- * the candidates the request carried, or none.
- */
-const ApplyAddressPickReplySchema = z.object({ position: z.number().int().nullable() })
 
 /** The tags this prompt fences beyond the ones the shared preamble names. */
 const PICK_PREAMBLE = [
@@ -70,20 +62,28 @@ export function buildApplyAddressPickPrompt(input: ApplyAddressPickInput): strin
   ].join('\n')
 }
 
-/** The position the reply points at, or null when it is none, not a position,
- *  or outside the `count` candidates that were sent. */
-export function validateApplyAddressPick(raw: unknown, count: number): number | null {
-  const parsed = ApplyAddressPickReplySchema.safeParse(raw)
-  if (!parsed.success) return null
-  const { position } = parsed.data
+/**
+ * The position the reply points at, or null when it is none or outside the
+ * `count` candidates that were sent. ANTI-FABRICATION INVARIANT, structural form
+ * (ADR 0006, ADR 0008): the reply schema (ai/replySchemas.ts) holds a
+ * position and nothing else, so the model cannot answer text, and a position
+ * is turned back into one of the candidates the request carried, or none.
+ */
+export function validateApplyAddressPick(reply: TaskReply<'applyAddressPick'>, count: number): number | null {
+  const { position } = reply
   return position !== null && position >= 0 && position < count ? position : null
 }
 
 export async function runApplyAddressPick(ai: AiCaller, input: ApplyAddressPickInput, ctx: AiCallContext = {}): Promise<number | null> {
   const count = Math.min(input.candidates.length, APPLY_CANDIDATES_MAX)
   if (count === 0) return null
-  // Parsed as `unknown`: validateApplyAddressPick owns every rule, so a reply
-  // that fails the schema and one that points outside the list both answer none.
-  const { value: raw } = await ai.call('applyAddressPick', buildApplyAddressPickPrompt(input), z.unknown(), ctx)
-  return validateApplyAddressPick(raw, count)
+  try {
+    const { value } = await ai.call('applyAddressPick', buildApplyAddressPickPrompt(input), ctx)
+    return validateApplyAddressPick(value, count)
+  } catch (e) {
+    // A reply that does not fit its schema answers none, as one that points
+    // outside the list does.
+    if (isUnfitReply(e)) return null
+    throw e
+  }
 }

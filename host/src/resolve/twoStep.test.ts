@@ -3,7 +3,7 @@ import type Database from 'better-sqlite3'
 import type { EnumField, FieldHandle, HostRequest, HostResponse, Resolution } from '@jff/shared'
 import { openDb, setProfile, setAnswerBank, upsertAnswer } from '../db/repos.js'
 import { handleRequest, type HandlerDeps } from '../handlers.js'
-import { aiOn, scriptedProvider, type FakeProvider } from '../testing/fakeAi.js'
+import { mappingReply, aiOn, scriptedProvider, type FakeProvider } from '../testing/fakeAi.js'
 
 // Seam 2 of spec #5: requests go through the host's request handler with a real
 // in-memory database and the scripted fake Provider. The fake records every
@@ -39,11 +39,11 @@ async function send<T>(method: 'resolve.first' | 'resolve.mapping', fields: Enum
   return r.result as T
 }
 
-const mappingReplies = (entries: MappingEntry[]) => { provider.script.tasks = { ...provider.script.tasks, mapping: { reply: entries } } }
+const mappingReplies = (entries: MappingEntry[]) => { provider.script.tasks = { ...provider.script.tasks, mapping: { reply: mappingReply(entries) } } }
 
 beforeEach(() => {
   db = openDb(':memory:')
-  provider = scriptedProvider({ tasks: { mapping: { reply: [] as MappingEntry[] }, generate: { reply: { draft: 'x' } } } })
+  provider = scriptedProvider({ tasks: { mapping: { reply: mappingReply([]) }, generate: { reply: { draft: 'x', missing: null } } } })
   setProfile(db, {
     firstName: 'Ada', lastName: 'Lovelace', email: 'ada@example.com', phone: '+15550100',
     linkedin: 'https://linkedin.com/in/ada', github: 'https://github.com/ada',

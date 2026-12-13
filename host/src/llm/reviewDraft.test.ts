@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { aiOn, scriptedProvider, type FakeEntry } from '../testing/fakeAi.js'
+import { aiAnswering } from '../testing/stubDriver.js'
 import { resolveModels } from './models.js'
 import type { GenerationInput } from './generate.js'
 import { buildReviewPrompt, reviewDraft } from './reviewDraft.js'
@@ -82,13 +83,13 @@ describe('reviewDraft', () => {
       .resolves.toEqual({ draft: 'refined', unsupported: ['I need no help.'] })
   })
 
-  it('reads a reply in the old shape as one that flagged nothing', async () => {
-    await expect(reviewDraft(checkerAnswering({ reply: { draft: 'refined' } }), 'reviewDraft', input, 'original'))
-      .resolves.toEqual({ draft: 'refined', unsupported: [] })
+  it('fails as unusable output on a reply in the old shape, with no list', async () => {
+    await expect(reviewDraft(aiAnswering({ draft: 'refined' }).ai, 'reviewDraft', input, 'original'))
+      .rejects.toMatchObject({ kind: 'invalid_output', task: 'reviewDraft' })
   })
 
   it('reads a null list as one that flagged nothing', async () => {
-    await expect(reviewDraft(checkerAnswering(({ schema }) => ({ reply: schema.parse({ draft: 'refined', unsupported: null }) })), 'reviewDraft', input, 'original'))
+    await expect(reviewDraft(checkerAnswering({ reply: { draft: 'refined', unsupported: null } }), 'reviewDraft', input, 'original'))
       .resolves.toEqual({ draft: 'refined', unsupported: [] })
   })
 

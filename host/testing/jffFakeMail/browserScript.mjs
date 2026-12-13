@@ -5,6 +5,7 @@
 // for the test-only entry (host.mjs). Several answers are functions of the
 // prompt, which is why the script is a module and not a data file.
 import { appendFileSync, existsSync } from 'node:fs'
+import { FIELD_KEYS } from '@jff/shared'
 import { createGate } from './provider.mjs'
 
 /** The Draft a normal run's Generation writes. */
@@ -74,8 +75,8 @@ export function browserTestScript(opts = {}) {
 
   return {
     tasks: {
-      // The closed key set; empty is valid.
-      factsExtract: { reply: {} },
+      // Every Known key, and the Resume states none of them.
+      factsExtract: { reply: Object.fromEntries(FIELD_KEYS.map((k) => [k, null])) },
 
       // One entry per Field the prompt names, in its order. A question about
       // the applicant's own experience is a Personal-fact Field, and every
@@ -83,7 +84,7 @@ export function browserTestScript(opts = {}) {
       // one of each. The salary run maps a salary-like Field to its Known key.
       mapping: ({ prompt }) => {
         const refs = [...prompt.matchAll(/ref=(\d+:\d+)/g)].map((m) => m[1])
-        const reply = refs.map((ref) => {
+        const entries = refs.map((ref) => {
           const line = lineOf(prompt, ref)
           if (run === 'salary' && /salary|compensation|pretens/i.test(line)) {
             return { ref, decision: 'known_key', knownKey: 'salary', answerId: null, fieldClass: null }
@@ -91,7 +92,7 @@ export function browserTestScript(opts = {}) {
           const fieldClass = /which versions/i.test(line) ? 'personal_fact' : 'prose'
           return { ref, decision: 'custom', knownKey: null, answerId: null, fieldClass }
         })
-        return gate === undefined ? { reply } : { reply, gate }
+        return gate === undefined ? { reply: { entries } } : { reply: { entries }, gate }
       },
 
       // The first Option containing `pick`, none without it. Each pick asked
@@ -113,12 +114,8 @@ export function browserTestScript(opts = {}) {
       reviewDraft: ({ prompt }) => ({ reply: { draft: draftUnderReview(prompt), unsupported: [] } }),
       applicationEmailCheck: ({ prompt }) => ({ reply: { draft: draftUnderReview(prompt), unsupported: [] } }),
 
-      // A subject only when the prompt asks for one, and no link.
-      applicationEmail: ({ prompt }) => ({
-        reply: /Return \{"subject"/.test(prompt)
-          ? { subject: 'Application', body: BROWSER_EMAIL_BODY, links: [] }
-          : { body: BROWSER_EMAIL_BODY, links: [] },
-      }),
+      // A subject always, and no link: a subject the page gave wins over it.
+      applicationEmail: { reply: { subject: 'Application', body: BROWSER_EMAIL_BODY, links: [] } },
     },
   }
 }

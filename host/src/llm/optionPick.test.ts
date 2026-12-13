@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { aiOn, scriptedProvider } from '../testing/fakeAi.js'
+import { aiAnswering } from '../testing/stubDriver.js'
 import { resolveModels } from './models.js'
 import { buildOptionPickPrompt, runOptionPick, validateOptionPick } from './optionPick.js'
 
@@ -41,12 +42,24 @@ describe('validateOptionPick', () => {
     expect(validateOptionPick({ position: -1 }, 2)).toBeNull()
   })
 
-  it('answers none for a reply that is not a position', () => {
-    expect(validateOptionPick({ position: 'Yes, I am open to relocating' }, 2)).toBeNull()
-    expect(validateOptionPick({ position: 0.5 }, 2)).toBeNull()
-    expect(validateOptionPick({ value: 'Yes' }, 2)).toBeNull()
-    expect(validateOptionPick('Yes', 2)).toBeNull()
-    expect(validateOptionPick(null, 2)).toBeNull()
+})
+
+describe('an Option pick reply that does not fit its schema answers none', () => {
+  it.each([
+    ['an Option\'s text for a position', { position: 'Yes, I am open to relocating' }],
+    ['a fraction', { position: 0.5 }],
+    ['an Option\'s text under another name', { position: 0, value: 'Yes' }],
+    ['no position', { value: 'Yes' }],
+    ['a bare string', 'Yes'],
+    ['null', null],
+  ])('%s', async (_name, reply) => {
+    const { ai, driver } = aiAnswering(reply)
+    expect(await runOptionPick(ai, input)).toBeNull()
+    expect(driver.calls).toHaveLength(1)
+  })
+
+  it('while the same reply in its shape is read', async () => {
+    expect(await runOptionPick(aiAnswering({ position: 0 }).ai, input)).toBe(0)
   })
 })
 

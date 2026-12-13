@@ -5,7 +5,8 @@ import { openDb, setProfile, setAnswerBank, upsertAnswer, getAnswerById } from '
 import { resolveFirst, resolveMapping } from './waterfall.js'
 import type { MappingDecision } from '../llm/mapping.js'
 import { resolveModels } from '../llm/models.js'
-import { aiOn, scriptedProvider, type FakeProvider } from '../testing/fakeAi.js'
+import { mappingReply, aiOn, scriptedProvider, type FakeProvider } from '../testing/fakeAi.js'
+import { aiAnswering } from '../testing/stubDriver.js'
 import { normalizeQuestion } from './normalize.js'
 
 
@@ -22,7 +23,7 @@ const input = (fields: EnumField[]) => ({
 /** The fake Provider, its Mapping decisions dictated by the test. */
 const providerReturning = (decisions: Record<string, MappingDecision>): FakeProvider => scriptedProvider({
   tasks: {
-    mapping: { reply: Object.entries(decisions).map(([ref, d]) => ({ ref, decision: d.decision, knownKey: d.knownKey, answerId: d.answerId })) },
+    mapping: { reply: mappingReply(Object.entries(decisions).map(([ref, d]) => ({ ref, decision: d.decision, knownKey: d.knownKey, answerId: d.answerId }))) },
   },
 })
 
@@ -137,9 +138,15 @@ describe('tier 4 — LLM results are PROPOSED, never auto', () => {
   })
 
   it('substitutes the DB value, never anything the model said', async () => {
-    const provider = scriptedProvider({ tasks: { mapping: { reply: [{ ref: '0:1', decision: 'known_key', knownKey: 'salary', answerId: null, value: 'R$ 999.999' }] } } })
-    const r = await mapped(provider, [field(1, 'Comp expectations?')])
+    const r = await mapped(providerReturning({ '0:1': { decision: 'known_key', knownKey: 'salary', answerId: null } }), [field(1, 'Comp expectations?')])
     expect(r.resolutions[0]!.value).toBe('18000 BRL per month')
+  })
+
+  it('takes nothing from a reply that carries a value beside the key, as it does not fit: the Field needs input', async () => {
+    const ai = aiAnswering({ entries: [{ ref: '0:1', decision: 'known_key', knownKey: 'salary', answerId: null, fieldClass: null, value: 'R$ 999.999' }] }).ai
+    const r = await resolveMapping({ db, ai, mappingTimeoutMs: 240_000 }, input([field(1, 'Comp expectations?')]))
+    expect(r.resolutions[0]).toMatchObject({ tier: 'needs_input', value: null })
+    expect(JSON.stringify(r)).not.toContain('999')
   })
 
   it('routes an LLM known_key with no stored value to needs-input', async () => {

@@ -95,14 +95,14 @@ describe('email.draft', () => {
   })
 
   it('uses the page subject character for character, and asks the writer for none', async () => {
-    writerAnswers({ reply: { body: PROSE, links: [] } })
+    writerAnswers({ reply: { subject: null, body: PROSE, links: [] } })
     const out = await drafted({ ...POSTING, pageSubject: 'Ref 42 · Analyst  (Lisbon)' })
     expect(out.subject).toBe('Ref 42 · Analyst  (Lisbon)')
-    expect(writerPrompt()).not.toContain('"subject"')
+    expect(writerPrompt()).toContain('Return {"subject": null, "body": "...", "links": ["..."]}.')
   })
 
   it('shows the writer the Job posting text and the page subject fenced, the Resume text and the stored facts', async () => {
-    writerAnswers({ reply: { body: PROSE, links: [] } })
+    writerAnswers({ reply: { subject: null, body: PROSE, links: [] } })
     await drafted({ ...POSTING, pageSubject: 'Application: Analyst' })
     const prompt = writerPrompt()
     expect(prompt).toContain(`<job_post>${POSTING.jobText}</job_post>`)

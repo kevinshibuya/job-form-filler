@@ -1,12 +1,9 @@
-import { z } from 'zod'
 import { FIELD_KEYS } from '@jff/shared'
 import type { AiCallContext, AiCaller } from '../ai/aiCaller.js'
 
-const shape: Record<string, z.ZodOptional<z.ZodString>> = {}
-for (const k of FIELD_KEYS) shape[k] = z.string().optional()
-/** Unknown keys are STRIPPED by z.object's default parse — the closed-set
- *  anti-fabrication invariant, structurally enforced (B6). */
-export const FactsExtractSchema = z.object(shape)
+/* The reply names every Known key and no other (ai/replySchemas.ts): the
+ * closed-set anti-fabrication invariant, structurally enforced (B6). A key
+ * the Resume does not state is null. */
 
 export function buildFactsExtractPrompt(cvText: string): string {
   return [
@@ -16,7 +13,7 @@ export function buildFactsExtractPrompt(cvText: string): string {
     'RESUME TEXT:',
     cvText.slice(0, 12_000),
     '',
-    'Map only what the text actually states onto these keys; omit a key rather than guess:',
+    'Map only what the text actually states onto these keys; set a key to null rather than guess:',
     ...FIELD_KEYS.map((k) => `- ${k}`),
     '',
     'Rules: short plain-string values. fullName/firstName/lastName exactly as written.',
@@ -27,16 +24,16 @@ export function buildFactsExtractPrompt(cvText: string): string {
     'workAuth, sponsorshipNeeded, relocate, salary, notice, earliestStart,',
     'remotePreference, pronouns only when the text states them explicitly.',
     '',
-    'Return one JSON object using ONLY keys from the list.',
+    'Return one JSON object with every key from the list and no other: a string where the text states it, null where it does not.',
   ].join('\n')
 }
 
 export async function runFactsExtract(ai: AiCaller, cvText: string, ctx: AiCallContext = {}): Promise<Record<string, string>> {
-  const { value: record } = await ai.call('factsExtract', buildFactsExtractPrompt(cvText), FactsExtractSchema, ctx)
+  const { value: record } = await ai.call('factsExtract', buildFactsExtractPrompt(cvText), ctx)
   const out: Record<string, string> = {}
   for (const k of FIELD_KEYS) {
-    const v = (record as Record<string, string | undefined>)[k]
-    if (typeof v === 'string' && v.trim() !== '') out[k] = v.trim()
+    const v = record[k]
+    if (v !== null && v.trim() !== '') out[k] = v.trim()
   }
   return out
 }

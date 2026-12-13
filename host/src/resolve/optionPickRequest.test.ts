@@ -3,6 +3,7 @@ import type Database from 'better-sqlite3'
 import type { HostRequest, HostResponse } from '@jff/shared'
 import { openDb, setAnswerBank, setProfile } from '../db/repos.js'
 import { handleRequest, type HandlerDeps } from '../handlers.js'
+import { aiAnswering } from '../testing/stubDriver.js'
 import { aiOn, scriptedProvider, type FakeProvider } from '../testing/fakeAi.js'
 import { resolveModels } from '../llm/models.js'
 
@@ -42,7 +43,7 @@ const promptSent = (): string => provider.callsOf('optionPick')[0]!.prompt
 
 describe('option.pick', () => {
   it('answers with the position of the Option the model pointed at, and nothing else', async () => {
-    provider.script.tasks = { optionPick: { reply: { position: 1, value: 'Yes, definitely', text: 'I would love to move' } } }
+    provider.script.tasks = { optionPick: { reply: { position: 1 } } }
     const r = await pick(RELOCATE)
     expect(r).toMatchObject({ ok: true })
     if (!r.ok) throw new Error('failed')
@@ -61,8 +62,10 @@ describe('option.pick', () => {
     ['an Option\'s text instead of a position', { position: 'No' }],
     ['a fraction', { position: 1.5 }],
     ['written text', 'Yes, I would relocate'],
+    ['a position beside an Option\'s text', { position: 1, value: 'Yes, definitely', text: 'I would love to move' }],
   ])('answers none for %s', async (_what, reply) => {
-    provider.script.tasks = { optionPick: { reply } }
+    // A driver that enforces nothing: what is refused here is the Native host's doing.
+    deps = { ...deps, ai: aiAnswering(reply).ai }
     const r = await pick(RELOCATE)
     if (!r.ok) throw new Error('failed')
     expect(r.result).toEqual({ position: null })

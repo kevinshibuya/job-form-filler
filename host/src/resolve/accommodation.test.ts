@@ -3,7 +3,7 @@ import type Database from 'better-sqlite3'
 import { ACCOMMODATION_REASON, type EnumField, type HostRequest, type HostResponse, type Resolution } from '@jff/shared'
 import { openDb, setProfile } from '../db/repos.js'
 import { handleRequest, type HandlerDeps } from '../handlers.js'
-import { aiOn, scriptedProvider, type FakeProvider } from '../testing/fakeAi.js'
+import { mappingReply, aiOn, scriptedProvider, type FakeProvider } from '../testing/fakeAi.js'
 
 // Seam 1 of spec #98: `resolve.mapping` through the host's request handler,
 // with a real in-memory database and the scripted fake Provider. A Needs input
@@ -23,7 +23,7 @@ beforeEach(() => {
   setProfile(db, { fullName: 'Ada Lovelace', email: 'ada@example.com', phone: '+15550100' })
   reply = (ref) => ({ ref, decision: 'custom', knownKey: null, answerId: null, fieldClass: 'prose' })
   provider = scriptedProvider({
-    tasks: { mapping: ({ prompt }) => ({ reply: [...prompt.matchAll(/^- ref=(\S+)/gm)].map((m) => reply(m[1]!)) }) },
+    tasks: { mapping: ({ prompt }) => ({ reply: mappingReply([...prompt.matchAll(/^- ref=(\S+)/gm)].map((m) => reply(m[1]!))) }) },
   })
   deps = {
     db,
@@ -84,7 +84,7 @@ describe('A question about accommodation needs carries the reason accommodation'
   })
 
   it('when the Mapping reply leaves it out', async () => {
-    provider.script.tasks = { mapping: { reply: [{ ref: '0:1', decision: 'custom', knownKey: null, answerId: null, fieldClass: 'prose' }] } }
+    provider.script.tasks = { mapping: { reply: mappingReply([{ ref: '0:1', decision: 'custom', fieldClass: 'prose' }]) } }
     const r = byFid((await mapped([WHY, ACCOMMODATION])).resolutions)
     expect(r.get(2)).toMatchObject({ tier: 'needs_input', reason: ACCOMMODATION_REASON })
   })

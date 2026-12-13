@@ -3,7 +3,8 @@ import type Database from 'better-sqlite3'
 import type { EnumField, HostRequest, HostResponse, Resolution } from '@jff/shared'
 import { openDb, setProfile, upsertAnswer } from '../db/repos.js'
 import { handleRequest, type HandlerDeps } from '../handlers.js'
-import { aiOn, scriptedProvider, type FakeProvider } from '../testing/fakeAi.js'
+import { aiAnswering } from '../testing/stubDriver.js'
+import { mappingReply, aiOn, scriptedProvider, type FakeProvider } from '../testing/fakeAi.js'
 import { normalizeQuestion } from './normalize.js'
 
 // Seam 2 of spec #5: the Resolution requests go through the host's request
@@ -27,7 +28,7 @@ beforeEach(() => {
   setProfile(db, { fullName: 'Ada Lovelace', email: 'ada@example.com', phone: '+15550100' })
   reply = (ref) => ({ ref, decision: 'custom', knownKey: null, answerId: null, fieldClass: 'prose' })
   provider = scriptedProvider({
-    tasks: { mapping: ({ prompt }) => ({ reply: [...prompt.matchAll(/^- ref=(\S+)/gm)].map((m) => reply(m[1]!)) }) },
+    tasks: { mapping: ({ prompt }) => ({ reply: mappingReply([...prompt.matchAll(/^- ref=(\S+)/gm)].map((m) => reply(m[1]!))) }) },
   })
   deps = {
     db,
@@ -118,17 +119,33 @@ describe('Mapping labels every Field it matches to nothing', () => {
   })
 })
 
+/** Mapping answered by a driver that enforces nothing: `entries` of each
+ *  request's refs, or `raw` as it is. What is refused is the Native host's doing. */
+function unenforced(answer: { entries: (ref: string) => Entry } | { raw: unknown }): void {
+  deps = {
+    ...deps,
+    ai: aiAnswering((req: { prompt: string }) => 'raw' in answer
+      ? answer.raw
+      : { entries: [...req.prompt.matchAll(/^- ref=(\S+)/gm)].map((m) => answer.entries(m[1]!)) }).ai,
+  }
+}
+
 describe('Erring toward asking', () => {
-  it('makes a Field whose label is outside the two values, or missing, a Personal-fact Field', async () => {
-    reply = (ref) => {
-      if (ref === '0:1') return { ref, decision: 'custom', knownKey: null, answerId: null, fieldClass: 'essay' }
-      if (ref === '0:2') return { ref, decision: 'custom', knownKey: null, answerId: null }
-      return { ref, decision: 'custom', knownKey: null, answerId: null, fieldClass: 42 }
-    }
-    const out = await mapped([WHY, ACCOMMODATION, WORKED_HERE])
-    // One bad label is that Field's problem, not the batch's.
+  it('makes a custom Field Mapping gave no label a Personal-fact Field, and a labelled one keeps its label', async () => {
+    reply = (ref) => ({ ref, decision: 'custom', knownKey: null, answerId: null, fieldClass: ref === '0:1' ? 'prose' : null })
+    const out = await mapped([WHY, ACCOMMODATION])
     expect(out.llmError).toBeNull()
-    for (const res of out.resolutions) expect(res).toMatchObject({ tier: 'needs_input', fieldClass: 'personal_fact' })
+    expect(byFid(out.resolutions).get(1)).toMatchObject({ tier: 'needs_input', fieldClass: 'prose' })
+    expect(byFid(out.resolutions).get(2)).toMatchObject({ tier: 'needs_input', fieldClass: 'personal_fact' })
+  })
+
+  it('makes every Field of the request a Personal-fact Field when a label is outside the two values or missing, as the reply does not fit', async () => {
+    for (const bad of [{ fieldClass: 'essay' }, { fieldClass: 42 }, {}]) {
+      unenforced({ entries: (ref) => ref === '0:3' ? { ref, decision: 'custom', knownKey: null, answerId: null, ...bad } : { ref, decision: 'custom', knownKey: null, answerId: null, fieldClass: 'prose' } })
+      const out = await mapped([WHY, ACCOMMODATION, WORKED_HERE])
+      expect(out.llmError).toBeNull()
+      for (const res of out.resolutions) expect(res).toMatchObject({ tier: 'needs_input', fieldClass: 'personal_fact' })
+    }
   })
 
   it('makes every Field of the request a Personal-fact Field when Mapping fails', async () => {
@@ -146,7 +163,7 @@ describe('Erring toward asking', () => {
   })
 
   it('does the same when the reply is unusable as a whole', async () => {
-    provider.script.tasks = { mapping: { reply: [{ ref: '0:1', decision: 'custom', fieldClass: 'prose' }] } }
+    unenforced({ raw: [{ ref: '0:1', decision: 'custom', fieldClass: 'prose' }] })
     const out = await mapped([WHY, ACCOMMODATION])
     for (const res of out.resolutions) expect(res).toMatchObject({ tier: 'needs_input', fieldClass: 'personal_fact' })
   })
@@ -155,10 +172,10 @@ describe('Erring toward asking', () => {
 describe('The Mapping reply carries no answer text', () => {
   it('drops text a reply tries to send, under any name', async () => {
     const claim = 'I have no accommodation needs.'
-    reply = (ref) => ({
+    unenforced({ entries: (ref) => ({
       ref, decision: 'custom', knownKey: null, answerId: null, fieldClass: 'personal_fact',
       value: claim, answer: claim, draft: claim, text: claim,
-    })
+    }) })
     const out = await mapped([ACCOMMODATION])
     expect(out.resolutions[0]).toMatchObject({ tier: 'needs_input', value: null, fieldClass: 'personal_fact' })
     expect(JSON.stringify(out)).not.toContain(claim)
@@ -166,7 +183,7 @@ describe('The Mapping reply carries no answer text', () => {
 
   it('does not let the label itself carry text', async () => {
     const claim = 'I have no accommodation needs.'
-    reply = (ref) => ({ ref, decision: 'custom', knownKey: null, answerId: null, fieldClass: claim })
+    unenforced({ entries: (ref) => ({ ref, decision: 'custom', knownKey: null, answerId: null, fieldClass: claim }) })
     const out = await mapped([ACCOMMODATION])
     expect(out.resolutions[0]).toMatchObject({ fieldClass: 'personal_fact' })
     expect(JSON.stringify(out)).not.toContain(claim)

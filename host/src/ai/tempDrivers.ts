@@ -15,8 +15,9 @@ import {
  * owns the retry now. They emit no text, report unknown Usage and the
  * requested model as the one that served, list no models, and report Limit
  * windows as unavailable. The Claude runner's single re-ask after an unusable
- * reply stays inside it and counts as one attempt. Both go when the real
- * drivers land.
+ * reply stays inside it and counts as one attempt; it re-asks for a reply
+ * with no JSON in it, since the reply schema is the AI caller's to check.
+ * Both go when the real drivers land.
  */
 
 /** The sign-in probes' models: each driver's own, never a Task's. */
@@ -123,6 +124,8 @@ export function cachedProbeAccount(
   }
 }
 
+const ANY_JSON = z.unknown()
+
 /** A runner with the shape both one-shot runners share. */
 type OneShotRunner = ClaudeRunner | CodexRunner
 
@@ -133,7 +136,9 @@ function wrapRunner(runner: OneShotRunner, readAccount: () => Promise<AccountRea
       const started = Date.now()
       const opts: CallOpts = { model: req.model, retryTransient: false, ...(req.timeoutMs === null ? {} : { timeoutMs: req.timeoutMs }) }
       try {
-        const reply = await runner.complete(req.prompt, req.schema, opts)
+        // The one-shot CLIs hold no reply to a schema: the runner finds the
+        // JSON, and the AI caller checks it against the Task's schema.
+        const reply = await runner.complete(req.prompt, ANY_JSON, opts)
         return { reply, model: req.model, usage: UNKNOWN_USAGE, durationMs: Date.now() - started }
       } catch (e) {
         if (e instanceof ClaudeError || e instanceof CodexError) throw new AiCallError(e.kind, e.message)

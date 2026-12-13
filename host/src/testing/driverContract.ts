@@ -14,7 +14,7 @@ export type DriverErrorKind = (typeof DRIVER_ERROR_KINDS)[number]
 export interface ContractCall {
   driver: ProviderDriver
   /** The call to run, without a listener: the case adds its own. */
-  request: RunRequest<unknown>
+  request: RunRequest
 }
 
 export interface DriverContractHarness {
@@ -50,7 +50,7 @@ export function describeDriverContract(name: string, harness: DriverContractHarn
   describe(`the Provider driver contract: ${name}`, () => {
     it('a successful call returns the reply, its Usage, its duration and the served model', async () => {
       const { driver, request, expected } = await harness.success()
-      const out: RunResult<unknown> = await driver.run(request)
+      const out: RunResult = await driver.run(request)
       expect(out.reply).toEqual(expected.reply)
       expect(out.model).toBe(expected.model)
       expect(out.usage).toEqual(expected.usage)

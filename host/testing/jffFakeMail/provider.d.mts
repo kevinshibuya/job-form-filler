@@ -26,7 +26,8 @@ export interface FakeExtras {
 }
 
 export interface FakeReply extends FakeExtras {
-  /** Returned as it is: the fake does not read it through the reply schema. */
+  /** Returned as it is, once it fits the call's reply schema. One that does
+   *  not fit fails the call as one the script does not cover. */
   reply: unknown
   /** The model that served. Absent: the model the call asked for. */
   model?: string
@@ -47,7 +48,8 @@ export interface FakeCall {
   prompt: string
   model: string
   effort: string | null
-  schema: RunRequest<unknown>['schema']
+  /** The Task's reply schema, as JSON Schema. */
+  schema: RunRequest['schema']
   /** The call's budget; null: the driver's own default. */
   timeoutMs: number | null
 }
@@ -84,7 +86,8 @@ export interface FakeProvider extends ProviderDriver {
   readonly calls: FakeCall[]
   /** Every reading it was asked for, in order. */
   readonly readings: FakeReadingKind[]
-  /** What each call the script did not cover was told. */
+  /** What each call the script did not cover, or covered with a reply its
+   *  schema does not accept, was told. */
   readonly uncovered: string[]
   /** How many times stop was called. */
   readonly stops: number
@@ -92,7 +95,11 @@ export interface FakeProvider extends ProviderDriver {
   callsOf(task: Task): FakeCall[]
 }
 
+/** Why `value` does not fit the JSON Schema `schema`, or null when it fits. */
+export declare function misfit(schema: unknown, value: unknown, path?: string): string | null
+
 export declare function createFakeProvider(script?: FakeScript, opts?: {
-  /** Called with the message when a call is not covered by the script, before the call fails. */
+  /** Called with the message when a call is not covered by the script, or its
+   *  scripted reply does not fit the call's reply schema, before the call fails. */
   onUncovered?: (message: string) => void
 }): FakeProvider

@@ -53,10 +53,55 @@ function isWindow(w) {
     typeof w.resetsAt === 'string'
 }
 
+/** The JSON type of a value, as a JSON Schema names it. */
+function jsonType(v) {
+  if (v === null) return 'null'
+  if (Array.isArray(v)) return 'array'
+  if (Number.isInteger(v)) return 'integer'
+  return typeof v
+}
+
+/**
+ * Why `value` does not fit `schema`, or null when it fits. It reads the
+ * keywords the Tasks' reply schemas use (type, enum, properties, required,
+ * additionalProperties, items), as a runtime holding a reply to its schema
+ * would. The empty schema accepts anything.
+ */
+export function misfit(schema, value, path = 'the reply') {
+  if (schema === null || typeof schema !== 'object') return 'the call carried no reply schema'
+  if (schema.type !== undefined) {
+    const types = [].concat(schema.type)
+    const t = jsonType(value)
+    if (!types.includes(t) && !(t === 'integer' && types.includes('number'))) return `${path} is ${t}, not ${types.join(' or ')}`
+  }
+  if (Array.isArray(schema.enum) && !schema.enum.includes(value)) return `${path} is ${JSON.stringify(value)}, not one of ${JSON.stringify(schema.enum)}`
+  if (jsonType(value) === 'object') {
+    const props = schema.properties ?? {}
+    for (const k of schema.required ?? []) if (!(k in value)) return `${path} is missing "${k}"`
+    for (const [k, v] of Object.entries(value)) {
+      if (k in props) {
+        const why = misfit(props[k], v, `${path}.${k}`)
+        if (why !== null) return why
+      } else if (schema.additionalProperties === false) {
+        return `${path} has "${k}", which its schema does not allow`
+      }
+    }
+  }
+  if (Array.isArray(value) && schema.items !== undefined) {
+    for (let i = 0; i < value.length; i++) {
+      const why = misfit(schema.items, value[i], `${path}[${i}]`)
+      if (why !== null) return why
+    }
+  }
+  return null
+}
+
 /**
  * A fake Provider driver answering from `script` (see provider.d.mts). A call
- * the script does not cover calls `opts.onUncovered` with a message naming
- * its Task, then fails with an error that is not an AI call error.
+ * the script does not cover, and one whose scripted reply does not fit the
+ * call's reply schema, calls `opts.onUncovered` with a message naming its
+ * Task, then fails with an error that is not an AI call error: a script may
+ * not answer with a shape a real runtime would never return.
  */
 export function createFakeProvider(script = {}, opts = {}) {
   const positions = new Map()
@@ -100,6 +145,10 @@ export function createFakeProvider(script = {}, opts = {}) {
       const orStop = (p) => Promise.race([p, stopped])
       try {
         const outcome = await orStop(outcomeFor({ ...call }))
+        if (!('error' in outcome)) {
+          const why = misfit(req.schema, outcome.reply)
+          if (why !== null) throw uncovered(call.task, `gives a reply its schema does not accept (${why})`)
+        }
         const text = outcome.text ?? []
         const gateAfter = outcome.gate === undefined ? -1 : (outcome.gateAfter ?? text.length)
         for (let i = 0; i <= text.length; i++) {

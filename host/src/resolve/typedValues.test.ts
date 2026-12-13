@@ -3,7 +3,7 @@ import { yesNoCandidates, type EnumField, type Resolution, type WidgetKind } fro
 import type Database from 'better-sqlite3'
 import { getAnswerBank, getProfile, openDb, setAnswerBank, setProfile } from '../db/repos.js'
 import { handleRequest, type HandlerDeps } from '../handlers.js'
-import { aiOn, scriptedProvider } from '../testing/fakeAi.js'
+import { mappingReply, aiOn, scriptedProvider } from '../testing/fakeAi.js'
 import { buildProfileSummary } from '../llm/generate.js'
 
 // Ticket #27: `relocate` is stored as a yes or a no and `phone` in
@@ -33,7 +33,7 @@ beforeEach(() => {
     })
   deps = {
     db,
-    ai: aiOn(scriptedProvider({ tasks: { mapping: ({ prompt }) => ({ reply: mapping(prompt) }) } })),
+    ai: aiOn(scriptedProvider({ tasks: { mapping: ({ prompt }) => ({ reply: mappingReply(mapping(prompt)) }) } })),
     config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt', models: {} },
     selfCheckFn: async () => { throw new Error('not used') },
   }

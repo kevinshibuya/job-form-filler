@@ -7,7 +7,7 @@ import { ABOUT_ME_MAX, FIELD_KEYS, isFieldKey, type EnumField, type HostRequest,
 import { MIGRATIONS } from './db/migrations.js'
 import { openDb, setProfile } from './db/repos.js'
 import { handleRaw, type HandlerDeps } from './handlers.js'
-import { aiOn, scriptedProvider, type FakeProvider } from './testing/fakeAi.js'
+import { mappingReply, aiOn, scriptedProvider, type FakeProvider } from './testing/fakeAi.js'
 
 // Seam 1 of spec #98, ticket #106: About me through the host's request
 // handler, with a real database and the scripted fake Provider. What is asserted is
@@ -41,10 +41,10 @@ beforeEach(() => {
   setProfile(db, { fullName: 'Ada Lovelace', email: 'ada@example.com', phone: '+15550100' })
   provider = scriptedProvider({
     tasks: {
-      generate: { reply: { draft: DRAFT } },
+      generate: { reply: { draft: DRAFT, missing: null } },
       reviewDraft: { reply: { draft: DRAFT, unsupported: [] } },
       mapping: ({ prompt }) => ({
-        reply: [...prompt.matchAll(/^- ref=(\S+)/gm)].map((m) => ({ ref: m[1]!, decision: 'custom', knownKey: null, answerId: null, fieldClass: 'personal_fact' })),
+        reply: mappingReply([...prompt.matchAll(/^- ref=(\S+)/gm)].map((m) => ({ ref: m[1]!, decision: 'custom', fieldClass: 'personal_fact' }))),
       }),
     },
   })

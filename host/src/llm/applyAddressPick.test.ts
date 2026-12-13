@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { aiOn, scriptedProvider } from '../testing/fakeAi.js'
+import { aiAnswering } from '../testing/stubDriver.js'
 import { resolveModels } from './models.js'
 import type { ApplyAddressCandidate } from '@jff/shared'
 import { buildApplyAddressPickPrompt, runApplyAddressPick, validateApplyAddressPick, type ApplyAddressPickInput } from './applyAddressPick.js'
@@ -100,12 +101,24 @@ describe('validateApplyAddressPick', () => {
     expect(validateApplyAddressPick({ position: -1 }, 2)).toBeNull()
   })
 
-  it('refuses a reply that is not a position, an address above all', () => {
-    expect(validateApplyAddressPick({ position: 'jobs@example.org' }, 2)).toBeNull()
-    expect(validateApplyAddressPick({ address: 'jobs@example.org' }, 2)).toBeNull()
-    expect(validateApplyAddressPick('jobs@example.org', 2)).toBeNull()
-    expect(validateApplyAddressPick({ position: 0.5 }, 2)).toBeNull()
-    expect(validateApplyAddressPick(null, 2)).toBeNull()
+})
+
+describe('an Apply address pick reply that does not fit its schema answers none', () => {
+  it.each([
+    ['an address for a position', { position: 'jobs@example.org' }],
+    ['an address under another name', { address: 'jobs@example.org' }],
+    ['an address beside the position', { position: 1, address: 'jobs@example.org' }],
+    ['a bare address', 'jobs@example.org'],
+    ['a fraction', { position: 0.5 }],
+    ['null', null],
+  ])('%s', async (_name, reply) => {
+    const { ai, driver } = aiAnswering(reply)
+    expect(await runApplyAddressPick(ai, input)).toBeNull()
+    expect(driver.calls).toHaveLength(1)
+  })
+
+  it('while the same reply in its shape is read', async () => {
+    expect(await runApplyAddressPick(aiAnswering({ position: 1 }).ai, input)).toBe(1)
   })
 })
 

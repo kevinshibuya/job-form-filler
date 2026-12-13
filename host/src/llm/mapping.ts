@@ -1,6 +1,6 @@
-import { z } from 'zod'
-import { FIELD_KEYS, FieldClassSchema, isFieldKey, type EnumField, type FieldClass, type FieldKey } from '@jff/shared'
-import type { AiCallContext, AiCaller } from '../ai/aiCaller.js'
+import { FIELD_KEYS, isFieldKey, type EnumField, type FieldClass, type FieldKey } from '@jff/shared'
+import { isUnfitReply, type AiCallContext, type AiCaller } from '../ai/aiCaller.js'
+import type { TaskReply } from '../ai/replySchemas.js'
 import { CAPS, UNTRUSTED_PREAMBLE, fence } from './fence.js'
 
 export interface MappingCandidate {
@@ -23,22 +23,13 @@ export function refOf(f: { frameId: number; fid: number }): string {
 }
 
 /**
- * ANTI-FABRICATION INVARIANT, structural form.
- * There is NO `value` field in this schema, and zod strips unknown keys, so the
- * model CANNOT return answer text at all. It may only choose: a key from the
- * closed set, an id from the candidates we sent, or "custom". Every value that
- * reaches the page is substituted from SQLite by the waterfall.
- * `fieldClass` is a closed two-value label, not text: anything else the model
- * puts there, a sentence included, is caught to null on that entry alone.
+ * One entry of the Mapping reply. ANTI-FABRICATION INVARIANT, structural form
+ * (ADR 0006): the reply schema (ai/replySchemas.ts) has no property that could
+ * hold a Value and allows no other, so the model CANNOT return answer text. It
+ * may only choose: a key from the closed set, an id from the candidates we
+ * sent, or "custom", and label a custom Field with one of two values.
  */
-export const MappingEntrySchema = z.object({
-  ref: z.string(),
-  decision: z.enum(['known_key', 'reuse_answer', 'custom']),
-  knownKey: z.string().nullable().default(null),
-  answerId: z.number().int().nullable().default(null),
-  fieldClass: FieldClassSchema.nullable().catch(null),
-})
-export const MappingResponseSchema = z.array(MappingEntrySchema)
+export type MappingEntry = TaskReply<'mapping'>['entries'][number]
 
 export interface MappingDecision {
   decision: 'known_key' | 'reuse_answer' | 'custom'
@@ -112,32 +103,29 @@ export function buildMappingPrompt(input: MappingInput): string {
     '- Return one entry per ref: no missing refs, no extra refs, no duplicates.',
     '- knownKey MUST be from the closed list. answerId MUST be one of the ids listed.',
     '- Do not write, guess, translate or paraphrase any answer text. You only classify.',
-    '- Reply with a bare JSON array of entries, [{"ref": ..., "decision": ..., "knownKey": ..., "answerId": ..., "fieldClass": ...}], not wrapped in an object.',
+    '- Reply with one JSON object, {"entries": [...]}, its list holding one entry per ref, each entry {"ref": ..., "decision": ..., "knownKey": ..., "answerId": ..., "fieldClass": ...} with all five properties: one that does not apply is null.',
   ].join('\n')
 }
 
 /**
- * Structural enforcement. A response that does not round-trip 1:1 by ref makes the
- * WHOLE batch fail closed (empty map = every field becomes needs-input), because a
- * misaligned batch could otherwise put the right answer in the wrong box.
- * An individual out-of-set knownKey/answerId degrades that one field to `custom`.
+ * Structural enforcement, on entries that fit the reply schema. A response
+ * that does not round-trip 1:1 by ref makes the WHOLE batch fail closed
+ * (empty map = every field becomes needs-input), because a misaligned batch
+ * could otherwise put the right answer in the wrong box. An individual
+ * out-of-set knownKey/answerId degrades that one field to `custom`.
  */
 export function validateMappingResponse(
-  raw: unknown,
+  entries: readonly MappingEntry[],
   requestedRefs: string[],
   candidateIds: number[],
 ): Map<string, MappingDecision> {
-  // A model may wrap the array as {"entries": [...]}, as Opus does: read through it.
-  const entries = raw !== null && typeof raw === 'object' && !Array.isArray(raw) && 'entries' in raw ? (raw as { entries: unknown }).entries : raw
-  const parsed = MappingResponseSchema.safeParse(entries)
-  if (!parsed.success) return new Map()
-  if (parsed.data.length !== requestedRefs.length) return new Map()
+  if (entries.length !== requestedRefs.length) return new Map()
 
   const wanted = new Set(requestedRefs)
   const ids = new Set(candidateIds)
   const out = new Map<string, MappingDecision>()
 
-  for (const e of parsed.data) {
+  for (const e of entries) {
     if (!wanted.has(e.ref) || out.has(e.ref)) return new Map()
     if (e.decision === 'known_key') {
       out.set(e.ref, e.knownKey !== null && isFieldKey(e.knownKey)
@@ -160,8 +148,14 @@ export async function runMapping(ai: AiCaller, input: MappingInput, ctx: AiCallC
   if (fields.length === 0) return new Map()
   const refs = fields.map(refOf)
   const ids = input.candidates.map((c) => c.id)
-  // Deliberately parse as `unknown` here: validateMappingResponse owns every
-  // structural rule, so a schema failure and a rule failure take the same path.
-  const { value: raw } = await ai.call('mapping', buildMappingPrompt({ ...input, fields }), z.unknown(), ctx)
-  return validateMappingResponse(raw, refs, ids)
+  let entries: MappingEntry[]
+  try {
+    ({ value: { entries } } = await ai.call('mapping', buildMappingPrompt({ ...input, fields }), ctx))
+  } catch (e) {
+    // A reply that does not fit its schema fails closed as a whole, as a
+    // misaligned one does: every Field of the request is Needs input.
+    if (isUnfitReply(e)) return new Map()
+    throw e
+  }
+  return validateMappingResponse(entries, refs, ids)
 }

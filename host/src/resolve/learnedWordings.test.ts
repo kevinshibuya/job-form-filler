@@ -3,7 +3,7 @@ import type Database from 'better-sqlite3'
 import type { EnumField, FieldHandle, Resolution, WidgetKind } from '@jff/shared'
 import { openDb, setAnswerBank, setProfile, upsertAnswer } from '../db/repos.js'
 import { handleRequest, type HandlerDeps } from '../handlers.js'
-import { aiOn, scriptedProvider, type FakeProvider } from '../testing/fakeAi.js'
+import { mappingReply, aiOn, scriptedProvider, type FakeProvider } from '../testing/fakeAi.js'
 import { normalizeQuestion } from './normalize.js'
 import { learnedValueOf, learnedWordingsFor } from './learnedWordings.js'
 
@@ -34,7 +34,7 @@ beforeEach(() => {
       const d = decide(m[1]!)
       return { ref: m[1]!, decision: d.decision, knownKey: d.knownKey ?? null, answerId: d.answerId ?? null }
     })
-  provider = scriptedProvider({ tasks: { mapping: ({ prompt }) => ({ reply: mapping(prompt) }) } })
+  provider = scriptedProvider({ tasks: { mapping: ({ prompt }) => ({ reply: mappingReply(mapping(prompt)) }) } })
   deps = {
     db,
     ai: aiOn(provider),

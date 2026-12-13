@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { HostRequestSchema, type HostRequest } from '@jff/shared'
 import { openDb } from '../db/repos.js'
 import { handleRequest, type HandlerDeps } from '../handlers.js'
-import { aiOn, scriptedProvider, type FakeProvider } from '../testing/fakeAi.js'
+import { mappingReply, aiOn, scriptedProvider, type FakeProvider } from '../testing/fakeAi.js'
 
 // Resolution runs in two requests, `resolve.first` and `resolve.mapping`. The
 // single request that ran both steps in one pass is gone: the shared schema
@@ -29,8 +29,8 @@ let provider: FakeProvider
 beforeEach(() => {
   provider = scriptedProvider({
     tasks: {
-      mapping: { reply: [{ ref: '0:1', decision: 'custom', knownKey: null, answerId: null }] },
-      generate: { reply: { draft: 'x' } },
+      mapping: { reply: mappingReply([{ ref: '0:1', decision: 'custom' }]) },
+      generate: { reply: { draft: 'x', missing: null } },
     },
   })
   deps = {

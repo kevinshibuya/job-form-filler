@@ -21,7 +21,7 @@ let provider: FakeProvider
 
 beforeEach(() => {
   db = openDb(':memory:')
-  provider = scriptedProvider({ tasks: { generate: { reply: { draft: 'claude draft' } }, reviewDraft: { reply: { draft: 'reviewed draft' } } } })
+  provider = scriptedProvider({ tasks: { generate: { reply: { draft: 'claude draft', missing: null } }, reviewDraft: { reply: { draft: 'reviewed draft', unsupported: [] } } } })
   deps = {
     db,
     ai: aiOn(provider, { models: resolveModels({ generate: 'claude-test-writer' }) }),

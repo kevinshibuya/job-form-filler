@@ -2,17 +2,20 @@ import { describe, it, expect } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { z } from 'zod'
 import { createFakeProvider, createGate, type FakeScript } from '../../testing/jffFakeMail/provider.mjs'
 import type { RunRequest } from './driver.js'
+import { REPLY_SCHEMAS } from './replySchemas.js'
 
 // The scripted fake Provider driver (spec #120, ticket #123): what a test
 // scripts is what the fake answers, and the fake records what it was asked.
+// It holds a scripted reply to the call's JSON Schema, as a runtime would.
 
-const Reply = z.object({ ok: z.boolean() })
+/** The empty JSON Schema, which accepts any reply: the tests of the fake's
+ *  mechanics script replies of any shape. */
+const ANY = {}
 
-const request = (over: Partial<RunRequest<unknown>> = {}): RunRequest<unknown> => ({
-  task: 'mapping', prompt: 'Map these Fields.', model: 'gpt-6.2-sol', effort: null, schema: Reply, timeoutMs: null, ...over,
+const request = (over: Partial<RunRequest> = {}): RunRequest => ({
+  task: 'mapping', prompt: 'Map these Fields.', model: 'gpt-6.2-sol', effort: null, schema: ANY, timeoutMs: null, ...over,
 })
 
 /** The fake with a hook that keeps what an uncovered call was told. */
@@ -83,6 +86,57 @@ describe('The fake Provider answers what the script says', () => {
   })
 })
 
+describe('A scripted reply its Task\'s schema does not accept', () => {
+  const generate = (reply: unknown) => fakeWith({ tasks: { generate: { reply } } })
+  const asked = (over: Partial<RunRequest> = {}) => request({ task: 'generate', schema: REPLY_SCHEMAS.generate.json, ...over })
+
+  it('is answered when it fits', async () => {
+    const { fake, told } = generate({ draft: 'Hello.', missing: null })
+    await expect(fake.run(asked())).resolves.toMatchObject({ reply: { draft: 'Hello.', missing: null } })
+    expect(told).toEqual([])
+  })
+
+  it.each([
+    ['a missing property', { draft: 'Hello.' }, /missing/],
+    ['an extra property', { draft: 'Hello.', missing: null, note: 'x' }, /note/],
+    ['a wrong type', { draft: 7, missing: null }, /draft/],
+    ['a null where none is allowed', { draft: null, missing: null }, /draft/],
+    ['a bare list', [{ draft: 'Hello.', missing: null }], /object/],
+  ])('fails the call and tells the test, on %s', async (_name, reply, names) => {
+    const { fake, told } = generate(reply)
+    const err = await fake.run(asked()).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(Error)
+    expect((err as Error).name).not.toBe('AiCallError')
+    expect(told).toHaveLength(1)
+    expect(told[0]).toMatch(/generate/)
+    expect(told[0]).toMatch(names)
+  })
+
+  it('reads one level down: a Mapping entry with a property that could hold a Value, or a label outside the two', async () => {
+    const entry = { ref: '0:1', decision: 'custom', knownKey: null, answerId: null, fieldClass: 'prose' }
+    const mapping = (reply: unknown) => fakeWith({ tasks: { mapping: { reply } } })
+    const call = request({ schema: REPLY_SCHEMAS.mapping.json })
+    await expect(mapping({ entries: [entry] }).fake.run(call)).resolves.toMatchObject({ reply: { entries: [entry] } })
+    for (const bad of [{ ...entry, value: 'Ada' }, { ...entry, fieldClass: 'I need nothing.' }, { ...entry, answerId: 1.5 }]) {
+      const { fake, told } = mapping({ entries: [bad] })
+      await expect(fake.run(call)).rejects.toThrow(/mapping/)
+      expect(told).toHaveLength(1)
+    }
+  })
+
+  it('holds a reply a function entry returns to the schema too', async () => {
+    const { fake, told } = fakeWith({ tasks: { optionPick: () => ({ reply: { position: 'Yes' } }) } })
+    await expect(fake.run(request({ task: 'optionPick', schema: REPLY_SCHEMAS.optionPick.json }))).rejects.toThrow(/optionPick/)
+    expect(told).toHaveLength(1)
+  })
+
+  it('a scripted error is no reply, and needs no schema', async () => {
+    const { fake, told } = fakeWith({ tasks: { generate: { error: 'timeout' } } })
+    await expect(fake.run(asked())).rejects.toMatchObject({ name: 'AiCallError', kind: 'timeout' })
+    expect(told).toEqual([])
+  })
+})
+
 describe('A call the script does not cover', () => {
   it('fails, and tells the test which Task it was', async () => {
     const { fake, told } = fakeWith({ tasks: { mapping: { reply: { ok: true } } } })
@@ -143,12 +197,12 @@ describe('Emitted text and gates', () => {
 
 describe('The fake’s record', () => {
   it('lists each call with its Task, prompt, model, effort, reply schema and budget, in order', async () => {
-    const { fake } = fakeWith({ tasks: { mapping: { reply: 1 }, generate: { reply: 2 } } })
-    const other = z.object({ draft: z.string() })
+    const { fake } = fakeWith({ tasks: { mapping: { reply: 1 }, generate: { reply: { draft: 'x', missing: null } } } })
+    const other = REPLY_SCHEMAS.generate.json
     await fake.run(request())
     await fake.run(request({ task: 'generate', prompt: 'Write it.', model: 'claude-opus-5-5', effort: 'high', schema: other, timeoutMs: 240_000 }))
     expect(fake.calls).toEqual([
-      { task: 'mapping', prompt: 'Map these Fields.', model: 'gpt-6.2-sol', effort: null, schema: Reply, timeoutMs: null },
+      { task: 'mapping', prompt: 'Map these Fields.', model: 'gpt-6.2-sol', effort: null, schema: ANY, timeoutMs: null },
       { task: 'generate', prompt: 'Write it.', model: 'claude-opus-5-5', effort: 'high', schema: other, timeoutMs: 240_000 },
     ])
     expect(fake.callsOf('generate').map((c) => c.prompt)).toEqual(['Write it.'])
@@ -209,7 +263,7 @@ describe('A plain Node process', () => {
     const script = `
       const { createFakeProvider } = await import(${JSON.stringify(url)});
       const fake = createFakeProvider({ tasks: { mapping: { reply: { ok: true } } } });
-      const out = await fake.run({ task: 'mapping', prompt: 'p', model: 'm', effort: null, schema: null, timeoutMs: null });
+      const out = await fake.run({ task: 'mapping', prompt: 'p', model: 'm', effort: null, schema: {}, timeoutMs: null });
       process.stdout.write(JSON.stringify(out.reply));
     `
     const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8' })
