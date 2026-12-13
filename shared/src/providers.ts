@@ -1,4 +1,5 @@
 import { z } from 'zod/v3'
+import { TaskSchema } from './tasks.js'
 
 /*
  * Providers (spec #120, ticket #127): each signed-in AI account the tool runs
@@ -70,3 +71,60 @@ export const ProvidersListSchema = z.object({
   bootstrapPaths: z.object({ claude: z.string(), codex: z.string() }),
 })
 export type ProvidersList = z.infer<typeof ProvidersListSchema>
+
+/* ------------------------------------------------------ Model assignments */
+
+export const MODEL_ID_MAX = 200
+export const EFFORT_MAX = 40
+
+/** One model a Provider lists, live from its driver, with the efforts it
+ *  supports. A null default effort: the runtime names none. */
+export const ModelInfoSchema = z.object({
+  id: z.string(),
+  displayName: z.string(),
+  efforts: z.array(z.string()),
+  defaultEffort: z.string().nullable(),
+})
+export type ModelInfo = z.infer<typeof ModelInfoSchema>
+
+/** `providers.models`'s answer: the Provider's models, as its driver lists them. */
+export const ProviderModelsSchema = z.object({ models: z.array(ModelInfoSchema) })
+export type ProviderModels = z.infer<typeof ProviderModelsSchema>
+
+/** The Provider a Model assignment names, as settings shows it. */
+export const AssignedProviderSchema = z.object({ id: ProviderIdSchema, name: z.string(), kind: ProviderKindSchema })
+export type AssignedProvider = z.infer<typeof AssignedProviderSchema>
+
+/** Where a Task's assignment comes from: the default worked out from the
+ *  Providers, or the user's choice. */
+export const ASSIGNMENT_SOURCES = ['default', 'chosen'] as const
+export type AssignmentSource = (typeof ASSIGNMENT_SOURCES)[number]
+
+/**
+ * A Task's effective Model assignment, as `assignments.list` answers it (spec
+ * #120, ticket #129). A null effort is the model's own default effort. A
+ * default with no Provider to run on has a null Provider and a null model.
+ */
+export const TaskAssignmentSchema = z.object({
+  task: TaskSchema,
+  source: z.enum(ASSIGNMENT_SOURCES),
+  provider: AssignedProviderSchema.nullable(),
+  model: z.string().nullable(),
+  effort: z.string().nullable(),
+})
+export type TaskAssignment = z.infer<typeof TaskAssignmentSchema>
+
+/** `assignments.list`'s answer: every Task, in the order of the Task list. */
+export const AssignmentsListSchema = z.object({ assignments: z.array(TaskAssignmentSchema) })
+export type AssignmentsList = z.infer<typeof AssignmentsListSchema>
+
+/** `assignments.set`: a Task's Provider, model and effort. Any non-empty
+ *  model id is taken, so one the list does not show can be typed. A null
+ *  effort is the model's own default. */
+export const AssignmentSetParamsSchema = z.object({
+  task: TaskSchema,
+  providerId: ProviderIdSchema,
+  model: z.string().trim().min(1).max(MODEL_ID_MAX),
+  effort: z.string().trim().min(1).max(EFFORT_MAX).nullable(),
+}).strict()
+export type AssignmentSetParams = z.infer<typeof AssignmentSetParamsSchema>

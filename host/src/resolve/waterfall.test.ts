@@ -200,7 +200,7 @@ describe('tier 5 and failure modes', () => {
 
   it('reports a rate limit without throwing and leaves fields as needs-input', async () => {
     const r = await mapped(providerFailing('rate_limit'), [field(1, 'Anything else?')])
-    expect(r.llmError).toEqual({ kind: 'rate_limit', message: 'limit' })
+    expect(r.llmError).toEqual({ kind: 'rate_limit', message: 'limit', task: 'mapping', provider: { id: 2, name: 'Codex' } })
     expect(r.resolutions[0]).toMatchObject({ tier: 'needs_input', reason: 'llm-error:rate_limit' })
   })
 

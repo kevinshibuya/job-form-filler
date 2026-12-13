@@ -8,7 +8,7 @@ import {
   findExactAnswer, getAnswerById, getStoredValue, listReusableAnswers, touchAnswer,
 } from '../db/repos.js'
 import type { AiCaller } from '../ai/aiCaller.js'
-import { AiCallError } from '../ai/driver.js'
+import { describeFailure } from '../ai/driver.js'
 import { refOf, runMapping, type MappingCandidate, type MappingDecision } from '../llm/mapping.js'
 import { matchOptionSet, optionEqualTo } from './choiceSets.js'
 import { canHold, fieldCanHold, keyForField, takesYesNo } from './controlKinds.js'
@@ -395,7 +395,8 @@ async function mappingStep(
         fields: unresolved, jobText: input.jobText, company: input.company, candidates,
       }, { timeoutMs: deps.mappingTimeoutMs })
     } catch (e) {
-      llmError = e instanceof AiCallError ? { kind: e.kind, message: e.message } : { kind: 'process', message: String(e) }
+      // Its kind, its Task and its Provider (ticket #129).
+      llmError = describeFailure(e, 'mapping')
     }
 
     for (const f of unresolved) {

@@ -2,7 +2,8 @@ import { z } from 'zod/v3'
 import { CityPartsSchema, EnumFieldSchema, FieldClassSchema, FieldHandleSchema, PhonePartsSchema, ResolutionSchema } from './field.js'
 import { FIELD_KEYS } from './keys.js'
 import { CaptureSaveParamsSchema } from './capture.js'
-import { ProviderAddParamsSchema, ProviderEditParamsSchema, ProviderIdSchema, ProviderKindSchema } from './providers.js'
+import { AssignmentSetParamsSchema, ProviderAddParamsSchema, ProviderEditParamsSchema, ProviderIdSchema, ProviderKindSchema } from './providers.js'
+import { TaskSchema } from './tasks.js'
 
 // Re-exported so `./messages.js` alone carries the field-identity types it
 // builds its request/response schemas from (see shared/src/messages.test.ts).
@@ -13,9 +14,41 @@ export { EnumFieldSchema, FieldHandleSchema, ResolutionSchema } from './field.js
 export const HOST_ERROR_KINDS = [
   'not_installed', 'not_authed', 'rate_limit', 'timeout',
   'process', 'invalid_output', 'db', 'bad_request', 'unreachable',
+  // A Task with no Provider to run on (spec #120).
+  'no_provider',
 ] as const
 export const HostErrorKindSchema = z.enum(HOST_ERROR_KINDS)
 export type HostErrorKind = z.infer<typeof HostErrorKindSchema>
+
+/** The Provider a failed AI call ran on, by its id and its name. */
+export const FailedProviderSchema = z.object({ id: ProviderIdSchema, name: z.string() })
+export type FailedProvider = z.infer<typeof FailedProviderSchema>
+
+/**
+ * A failed AI call, described the same way wherever it surfaces (spec #120,
+ * ticket #129): its error kind, a message, the Task, and the Provider it ran
+ * on. The Provider is null only when the Task had none to run on.
+ */
+export const AiFailureSchema = z.object({
+  kind: HostErrorKindSchema,
+  message: z.string(),
+  task: TaskSchema,
+  provider: FailedProviderSchema.nullable(),
+})
+export type AiFailure = z.infer<typeof AiFailureSchema>
+
+/**
+ * A failed request's error, and the error Mapping embeds in a resolve result.
+ * An AI call's failure adds its Task and Provider, as an AiFailure has them;
+ * any other failure carries neither.
+ */
+export const HostErrorSchema = z.object({
+  kind: HostErrorKindSchema,
+  message: z.string(),
+  task: TaskSchema.optional(),
+  provider: FailedProviderSchema.nullable().optional(),
+})
+export type HostError = z.infer<typeof HostErrorSchema>
 
 export const SavedQaSchema = z.object({
   id: z.number().int(),
@@ -219,8 +252,26 @@ export const EmailDraftResultSchema = z.object({
   missingLinks: z.array(EmailLinkKeySchema),
   unsupportedClaims: z.array(z.string()),
   unchecked: z.boolean(),
+  /** Why the Draft check did not run, with its Provider: set exactly when
+   *  `unchecked` is (ticket #129). Absent on a Draft kept before it was. */
+  checkFailure: AiFailureSchema.optional(),
 })
 export type EmailDraftResult = z.infer<typeof EmailDraftResultSchema>
+
+/**
+ * The reply to `generate`: the Draft, the model that wrote it, the sentences
+ * the Draft check flagged, the gap the writer named, and, when the Draft
+ * check did not run, why, with its Provider (ADR 0004: the Draft ships
+ * unchecked). Each optional part is absent when there is none.
+ */
+export const GenerateResultSchema = z.object({
+  draft: z.string(),
+  model: z.string(),
+  unsupportedClaims: z.array(z.string()).optional(),
+  missing: z.string().optional(),
+  checkFailure: AiFailureSchema.optional(),
+})
+export type GenerateResult = z.infer<typeof GenerateResultSchema>
 
 /** How an Application email left: sent through the tool, or handed to the
  *  user's mail app by "Open in my mail app". */
@@ -613,6 +664,14 @@ export const HostRequestSchema = z.discriminatedUnion('method', [
   z.object({ requestId: z.string().min(1), method: z.literal('providers.add'), params: ProviderAddParamsSchema }),
   z.object({ requestId: z.string().min(1), method: z.literal('providers.edit'), params: ProviderEditParamsSchema }),
   z.object({ requestId: z.string().min(1), method: z.literal('providers.remove'), params: z.object({ id: ProviderIdSchema }).strict() }),
+  // A Provider's models, live from its driver, each with its efforts (ticket #129).
+  z.object({ requestId: z.string().min(1), method: z.literal('providers.models'), params: z.object({ id: ProviderIdSchema }).strict() }),
+  // Model assignments (ticket #129): every Task's effective assignment, marked
+  // default or chosen; set one; put one back on its default. Set and reset
+  // answer the Task's assignment as it now stands.
+  z.object({ requestId: z.string().min(1), method: z.literal('assignments.list'), params: z.object({}).passthrough() }),
+  z.object({ requestId: z.string().min(1), method: z.literal('assignments.set'), params: AssignmentSetParamsSchema }),
+  z.object({ requestId: z.string().min(1), method: z.literal('assignments.reset'), params: z.object({ task: TaskSchema }).strict() }),
   // One Applied job's stored texts, read when the user opens it (spec #66).
   z.object({ requestId: z.string().min(1), method: z.literal('applied.get'), params: z.object({ id: z.number().int().positive() }) }),
   // A Capture (spec #41): the cleaned page and what the Scan decided, written
@@ -675,7 +734,7 @@ export const HostResponseSchema = z.union([
   z.object({ requestId: z.string(), ok: z.literal(true), result: z.unknown() }),
   z.object({
     requestId: z.string(), ok: z.literal(false),
-    error: z.object({ kind: HostErrorKindSchema, message: z.string() }),
+    error: HostErrorSchema,
   }),
 ])
 export type HostResponse = z.infer<typeof HostResponseSchema>
@@ -698,9 +757,10 @@ export const ResolveResultSchema = z.object({
   resolutions: z.array(ResolutionSchema),
   /**
    * Set when the batched mapping call failed. Every unresolved field is already
-   * needs-input; this only tells the panel WHICH banner to show.
+   * needs-input; this only tells the panel WHICH banner to show. An AI call's
+   * failure names its Task and its Provider (ticket #129).
    */
-  llmError: z.object({ kind: HostErrorKindSchema, message: z.string() }).nullable(),
+  llmError: HostErrorSchema.nullable(),
 })
 export type ResolveResult = z.infer<typeof ResolveResultSchema>
 

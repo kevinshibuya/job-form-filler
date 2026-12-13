@@ -55,6 +55,7 @@ export function startHost(deps: HostDeps): void {
   const handlerDeps: HandlerDeps = {
     db, config,
     ai: createAiCaller({ route: createProviderRouter(db, pool), ...(deps.sleep === undefined ? {} : { sleep: deps.sleep }) }),
+    pool,
     mail: createMailRequests(deps.mail),
     ...(refusal === undefined ? {} : { dbRefusal: refusal }),
     selfCheckFn: createSelfCheck({ db, pool, dbPath: config.dbPath, ...(refusal === undefined ? {} : { dbRefusal: refusal }) }),

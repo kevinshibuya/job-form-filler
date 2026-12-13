@@ -189,6 +189,26 @@ export const MIGRATIONS: readonly Migration[] = [
       );
     `),
   },
+  {
+    version: 11,
+    name: 'Model assignments',
+    // Only the Model assignments the user chose (ticket #129): a Task with no
+    // row runs on its default, worked out at each AI call. The Task is not
+    // checked against a list, so a Task a later version adds needs no
+    // migration. A null effort is the model's own default. The foreign key
+    // keeps an assigned Provider from being deleted; the remove request
+    // refuses first and names the Tasks.
+    up: (db) => db.exec(`
+      CREATE TABLE model_assignments (
+        task        TEXT PRIMARY KEY,
+        provider_id INTEGER NOT NULL REFERENCES providers(id),
+        model       TEXT NOT NULL CHECK (model <> ''),
+        effort      TEXT CHECK (effort IS NULL OR effort <> ''),
+        assigned_at TEXT NOT NULL
+      );
+      CREATE INDEX model_assignments_by_provider ON model_assignments (provider_id);
+    `),
+  },
 ]
 
 /** The file carries a schema version this Native host does not know: a newer

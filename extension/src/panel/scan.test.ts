@@ -939,6 +939,26 @@ describe('the two Resolution steps', () => {
     expect(out!.resolutions.every((r) => r.tier === 'needs_input')).toBe(true)
   })
 
+  it('keeps the Task and the Provider of a Mapping failure in the reply, and its Fields stay Needs input (ticket #129)', async () => {
+    const failure = { kind: 'rate_limit', message: 'at its limit', task: 'mapping', provider: { id: 2, name: 'Codex (work)' } } as const
+    const { port } = mappingPort(() => ({ ok: true, result: { epoch: 3, llmError: failure, resolutions: [
+      res(1, { reason: 'llm-error:rate_limit' }), res(2, { reason: 'llm-error:rate_limit' }),
+    ] } }))
+    const out = await runMapping({ port, sendToTab: vi.fn(async () => ({ replies: [], failures: [] })) }, scan, () => true)
+    expect(out!.llmError).toEqual(failure)
+    expect(out!.resolutions.map((r) => [r.handle.fid, r.tier])).toEqual([[1, 'needs_input'], [2, 'needs_input']])
+  })
+
+  it('keeps the Task and the Provider of a failed request, and makes every pending Field Needs input (ticket #129)', async () => {
+    const failure = { kind: 'no_provider', message: 'No Provider to run the Mapping Task on', task: 'mapping', provider: null } as const
+    const { port } = mappingPort(() => ({ ok: false, error: failure }))
+    const out = await runMapping({ port, sendToTab: vi.fn(async () => ({ replies: [], failures: [] })) }, scan, () => true)
+    expect(out!.llmError).toEqual(failure)
+    expect(out!.resolutions.map((r) => [r.handle.fid, r.tier, r.reason])).toEqual([
+      [1, 'needs_input', 'llm-error:no_provider'], [2, 'needs_input', 'llm-error:no_provider'],
+    ])
+  })
+
   it('drops a reply whose Scan was superseded, and fills nothing', async () => {
     const { port } = mappingPort(() => ({ ok: true, result: { epoch: 3, llmError: null, resolutions: [
       res(2, { tier: 'auto', value: '100k', source: 'answer_bank', key: 'salary', reason: 'test' }),

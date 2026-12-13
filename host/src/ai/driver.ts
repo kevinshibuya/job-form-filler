@@ -1,5 +1,5 @@
 import { z } from 'zod/v3'
-import { HOST_ERROR_KINDS, type HostErrorKind, type ProviderKind, type Task } from '@jff/shared'
+import { HOST_ERROR_KINDS, type AiFailure, type FailedProvider, type HostErrorKind, type ModelInfo, type ProviderKind, type Task } from '@jff/shared'
 import type { JsonSchema } from './replySchemas.js'
 
 /**
@@ -9,7 +9,7 @@ import type { JsonSchema } from './replySchemas.js'
  * windows, and stop.
  */
 
-export { PROVIDER_KINDS, type ProviderKind } from '@jff/shared'
+export { PROVIDER_KINDS, type ModelInfo, type ProviderKind } from '@jff/shared'
 
 /** What a driver is built from. An empty config home means the CLI's own default. */
 export interface ProviderSpec {
@@ -58,13 +58,6 @@ export interface AccountReading {
   plan: string | null
 }
 
-export interface ModelInfo {
-  id: string
-  displayName: string
-  efforts: string[]
-  defaultEffort: string | null
-}
-
 export const LimitWindowSchema = z.object({
   kind: z.enum(['session', 'weekly', 'weeklyModel']),
   /** Set for a weekly window of one named model. */
@@ -94,17 +87,34 @@ export type DriverFactory = (spec: ProviderSpec) => ProviderDriver
 /** Each kind of Provider to the factory that builds its driver. */
 export type DriverRegistry = Readonly<Record<ProviderKind, DriverFactory>>
 
-/** A failed AI call: one of the existing error kinds, and whatever Usage was known. */
+/**
+ * A failed AI call: one of the existing error kinds, and whatever Usage was
+ * known. The AI caller names its Task and the Provider it ran on (ticket
+ * #129); a driver's own error names neither, since a driver does not know
+ * which Provider it was built for.
+ */
 export class AiCallError extends Error {
   constructor(
     readonly kind: HostErrorKind,
     message: string,
     readonly usage: Usage = UNKNOWN_USAGE,
     readonly task: Task | null = null,
+    readonly provider: FailedProvider | null = null,
   ) {
     super(message)
     this.name = 'AiCallError'
   }
+}
+
+/**
+ * A failed AI call of `task` as a reply describes it, the same way wherever it
+ * surfaces (ticket #129). A failure that is no AiCallError is a process
+ * failure on no known Provider.
+ */
+export function describeFailure(e: unknown, task: Task): AiFailure {
+  const err = asAiCallError(e)
+  if (err === null) return { kind: 'process', message: e instanceof Error ? e.message : String(e), task, provider: null }
+  return { kind: err.kind, message: err.message, task: err.task ?? task, provider: err.provider }
 }
 
 /**
@@ -116,10 +126,10 @@ export class AiCallError extends Error {
 export function asAiCallError(e: unknown): AiCallError | null {
   if (e instanceof AiCallError) return e
   if (!(e instanceof Error) || e.name !== 'AiCallError') return null
-  const { kind, usage, task } = e as { kind?: unknown; usage?: Partial<Usage>; task?: Task | null }
+  const { kind, usage, task, provider } = e as { kind?: unknown; usage?: Partial<Usage>; task?: Task | null; provider?: FailedProvider | null }
   if (typeof kind !== 'string' || !(HOST_ERROR_KINDS as readonly string[]).includes(kind)) return null
   const known: Usage = { input: usage?.input ?? null, cached: usage?.cached ?? null, output: usage?.output ?? null }
-  return new AiCallError(kind as HostErrorKind, e.message, known, task ?? null)
+  return new AiCallError(kind as HostErrorKind, e.message, known, task ?? null, provider ?? null)
 }
 
 /** The two failures one more attempt may cure. */

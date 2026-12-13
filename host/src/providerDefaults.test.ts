@@ -157,7 +157,7 @@ describe('a Task runs on its default, worked out from the Providers that exist',
   it('with no Provider, an AI call fails and says to add one in settings, and no driver is built', async () => {
     const host = hostOn(db)
     const res = await host.send('facts.extract', { cvText: 'Ada Lovelace, ada@example.com' })
-    expect(res).toMatchObject({ ok: false, error: { kind: 'not_installed', message: expect.stringMatching(/no Provider.*settings/i) } })
+    expect(res).toMatchObject({ ok: false, error: { kind: 'no_provider', message: expect.stringMatching(/no Provider.*settings/i) } })
     expect(host.built).toEqual([])
   })
 })
