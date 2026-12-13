@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { aiOn, scriptedProvider } from '../testing/fakeAi.js'
 import { aiAnswering } from '../testing/stubDriver.js'
-import { resolveModels } from './models.js'
 import { buildOptionPickPrompt, runOptionPick, validateOptionPick } from './optionPick.js'
 
 const input = {
@@ -66,17 +65,17 @@ describe('an Option pick reply that does not fit its schema answers none', () =>
 describe('runOptionPick', () => {
   it('sends the prompt as an Option pick under the given model and answers the position', async () => {
     const provider = providerReplying({ position: 0 })
-    expect(await runOptionPick(aiOn(provider, { models: resolveModels({ optionPick: 'gpt-6.1-sol' }) }), input)).toBe(0)
+    expect(await runOptionPick(aiOn(provider, { models: { optionPick: 'gpt-6.1-sol' } }), input)).toBe(0)
     expect(provider.calls).toHaveLength(1)
     expect(provider.calls[0]).toMatchObject({ task: 'optionPick', model: 'gpt-6.1-sol' })
   })
 
   it('answers none for a reply pointing outside the Options', async () => {
-    expect(await runOptionPick(aiOn(providerReplying({ position: 7 }), { models: resolveModels({ optionPick: 'm' }) }), input)).toBeNull()
+    expect(await runOptionPick(aiOn(providerReplying({ position: 7 }), { models: { optionPick: 'm' } }), input)).toBeNull()
   })
 
   it('lets a failed call through, so the caller can say the pick failed', async () => {
     const provider = scriptedProvider({ tasks: { optionPick: { error: 'process', message: 'boom' } } })
-    await expect(runOptionPick(aiOn(provider, { models: resolveModels({ optionPick: 'm' }) }), input)).rejects.toThrow('boom')
+    await expect(runOptionPick(aiOn(provider, { models: { optionPick: 'm' } }), input)).rejects.toThrow('boom')
   })
 })

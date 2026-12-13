@@ -2,15 +2,17 @@ import { describe, it, expect, vi } from 'vitest'
 import { FIELD_KEYS, TASKS, type Task } from '@jff/shared'
 import { createClaudeRunner, type RunResult } from '../llm/claudeCli.js'
 import { createCodexRunner, type CodexRunResult } from '../llm/codexCli.js'
-import { DEFAULT_MODELS, resolveModels, type ResolvedModels } from '../llm/models.js'
+import { everyTaskOn } from '../testing/route.js'
 import { aiAnswering } from '../testing/stubDriver.js'
-import { RETRY_WAIT_MS, createAiCaller, isUnfitReply, type SleepFn } from './aiCaller.js'
+import { RETRY_WAIT_MS, createAiCaller, isUnfitReply, type Route, type SleepFn } from './aiCaller.js'
 import { AiCallError, UNKNOWN_USAGE, readLimitsSafely, type ProviderDriver, type ProviderKind, type RunRequest } from './driver.js'
 import { createTempClaudeDriver, createTempCodexDriver, type TempAccountIo } from './tempDrivers.js'
 
-// The AI caller (spec #120): a Task and a prompt in; the Task's model, the
-// driver of its kind with the Task's reply schema, the retry of a transient
-// failure, the reply checked against the schema, and the error mapped out.
+// The AI caller (spec #120): a Task and a prompt in; the Task's Route (a
+// Provider's driver, a model and an effort) with the Task's reply schema, the
+// retry of a transient failure, the reply checked against the schema, and the
+// error mapped out. Which Provider a Task's Route names is the router's
+// (providerDefaults.test.ts).
 
 type Step = 'answer' | AiCallError
 
@@ -45,25 +47,39 @@ function scriptedDriver(kind: ProviderKind, steps: Step[] = []) {
   return { driver, calls }
 }
 
-function caller(opts: { claude?: Step[]; codex?: Step[]; models?: ResolvedModels } = {}) {
+/** An AI caller whose route sends every Task to the Claude Code driver, or to
+ *  Codex for the Tasks named, with the model and effort given. */
+function caller(opts: { claude?: Step[]; codex?: Step[]; onCodex?: Task[]; model?: string; effort?: string | null } = {}) {
   const claude = scriptedDriver('claude', opts.claude)
   const codex = scriptedDriver('codex', opts.codex)
   const sleep = vi.fn<SleepFn>(async () => {})
-  const ai = createAiCaller({ drivers: { claude: claude.driver, codex: codex.driver }, models: opts.models ?? resolveModels({}), sleep })
-  return { ai, claude, codex, sleep }
+  const routed: Task[] = []
+  const route = (task: Task): Route => {
+    routed.push(task)
+    const kind = opts.onCodex?.includes(task) === true ? 'codex' : 'claude'
+    return {
+      provider: { id: kind === 'claude' ? 1 : 2, name: kind, kind },
+      driver: kind === 'claude' ? claude.driver : codex.driver,
+      model: opts.model ?? `model-of-${task}`,
+      effort: opts.effort ?? null,
+    }
+  }
+  const ai = createAiCaller({ route, sleep })
+  return { ai, claude, codex, sleep, routed }
 }
 
 const timeout = (): AiCallError => new AiCallError('timeout', 'the call ran past its budget')
 
 describe('where a Task runs', () => {
-  it('with no override, every Task runs on the model it runs on today, on the Claude Code CLI', async () => {
-    const { ai, claude, codex } = caller()
+  it('runs each Task on the driver, model and effort its Route names, asking the route once per call', async () => {
+    const { ai, claude, codex, routed } = caller({ onCodex: ['mapping'], effort: 'high' })
     for (const task of TASKS) await ai.call(task, 'p')
-    expect(claude.calls.map((c) => [c.task, c.model])).toEqual(TASKS.map((t) => [t, DEFAULT_MODELS[t]]))
-    expect(codex.calls).toEqual([])
+    expect(routed).toEqual([...TASKS])
+    expect(codex.calls.map((c) => [c.task, c.model, c.effort])).toEqual([['mapping', 'model-of-mapping', 'high']])
+    expect(claude.calls.map((c) => c.task)).toEqual(TASKS.filter((t) => t !== 'mapping'))
   })
 
-  it('hands the driver the Task\'s name, the prompt, the Task\'s JSON Schema, the budget and no effort', async () => {
+  it('hands the driver the Task\'s name, the prompt, the Task\'s JSON Schema, the budget and the Route\'s effort', async () => {
     const { ai, claude } = caller()
     await ai.call('optionPick', 'the prompt', { timeoutMs: 120_000 })
     expect(claude.calls[0]).toMatchObject({
@@ -79,27 +95,16 @@ describe('where a Task runs', () => {
     expect(claude.calls.map((c) => Object.keys(c.schema.properties as object))).toEqual([['draft', 'missing'], ['entries']])
   })
 
-  it('a structured Task follows its model id\'s prefix: a gpt id runs on Codex', async () => {
-    const structured: Task[] = ['factsExtract', 'mapping', 'optionPick', 'reviewDraft', 'applyAddressPick']
-    const models = resolveModels(Object.fromEntries(structured.map((t) => [t, 'gpt-6.2-sol'])))
-    const { ai, claude, codex } = caller({ models })
-    for (const task of structured) await ai.call(task, 'p')
-    expect(codex.calls.map((c) => [c.task, c.model])).toEqual(structured.map((t) => [t, 'gpt-6.2-sol']))
-    expect(claude.calls).toEqual([])
-  })
-
-  it('Generation, Application email and Application email check run on the Claude Code CLI even with another id', async () => {
-    const writers: Task[] = ['generate', 'applicationEmail', 'applicationEmailCheck']
-    const models = resolveModels(Object.fromEntries(writers.map((t) => [t, 'gpt-6.2-sol'])))
-    const { ai, claude, codex } = caller({ models })
-    for (const task of writers) await ai.call(task, 'p')
-    expect(claude.calls.map((c) => [c.task, c.model])).toEqual(writers.map((t) => [t, 'gpt-6.2-sol']))
-    expect(codex.calls).toEqual([])
-  })
-
   it('answers the reply and the model that served it', async () => {
-    const { ai } = caller({ models: resolveModels({ reviewDraft: 'gpt-6.2-sol' }) })
+    const { ai } = caller({ onCodex: ['reviewDraft'], model: 'gpt-6.2-sol' })
     await expect(ai.call('reviewDraft', 'p')).resolves.toMatchObject({ value: { draft: 'from codex' }, model: 'gpt-6.2-sol' })
+  })
+
+  it('a route that finds nowhere to run fails the call with its error, and no driver is called', async () => {
+    const claude = scriptedDriver('claude')
+    const ai = createAiCaller({ route: () => { throw new AiCallError('not_installed', 'No Provider to run the mapping Task on', UNKNOWN_USAGE, 'mapping') } })
+    await expect(ai.call('mapping', 'p')).rejects.toMatchObject({ kind: 'not_installed', task: 'mapping' })
+    expect(claude.calls).toEqual([])
   })
 })
 
@@ -141,7 +146,7 @@ describe('the retry of a transient failure', () => {
     const plain = (kind: string) => Object.assign(new Error(`plain ${kind}`), { name: 'AiCallError', kind, usage: { input: 3, cached: null, output: 1 } })
     const claude = scriptedDriver('claude')
     claude.driver.run = vi.fn(async () => { throw plain('timeout') })
-    const ai = createAiCaller({ drivers: { claude: claude.driver, codex: scriptedDriver('codex').driver }, models: resolveModels({}), sleep: async () => {} })
+    const ai = createAiCaller({ route: everyTaskOn(claude.driver), sleep: async () => {} })
     const err = await ai.call('mapping', 'p').catch((e: unknown) => e)
     expect(claude.driver.run).toHaveBeenCalledTimes(2)
     expect(err).toBeInstanceOf(AiCallError)
@@ -152,7 +157,7 @@ describe('the retry of a transient failure', () => {
     const odd = Object.assign(new Error('odd'), { name: 'AiCallError', kind: 'nonsense' })
     const claude = scriptedDriver('claude')
     claude.driver.run = vi.fn(async () => { throw odd })
-    const ai = createAiCaller({ drivers: { claude: claude.driver, codex: scriptedDriver('codex').driver }, models: resolveModels({}), sleep: async () => {} })
+    const ai = createAiCaller({ route: everyTaskOn(claude.driver), sleep: async () => {} })
     await expect(ai.call('mapping', 'p')).rejects.toBe(odd)
     expect(claude.driver.run).toHaveBeenCalledTimes(1)
   })
@@ -160,7 +165,7 @@ describe('the retry of a transient failure', () => {
   it('an error that is not a driver failure is passed through and not retried', async () => {
     const claude = scriptedDriver('claude')
     claude.driver.run = vi.fn(async () => { throw new Error('boom') })
-    const ai = createAiCaller({ drivers: { claude: claude.driver, codex: scriptedDriver('codex').driver }, models: resolveModels({}), sleep: async () => {} })
+    const ai = createAiCaller({ route: everyTaskOn(claude.driver), sleep: async () => {} })
     await expect(ai.call('mapping', 'p')).rejects.toThrow('boom')
     expect(claude.driver.run).toHaveBeenCalledTimes(1)
   })
@@ -210,12 +215,7 @@ describe('a temporary driver is called once per attempt', () => {
     const run = vi.fn(async () => results.shift() ?? results[0]!)
     const runner = createClaudeRunner({ run, sleep: async () => {} })
     const spec = { kind: 'claude' as const, binaryPath: '/bin/claude', configHome: '', auth: 'signIn' as const }
-    const codexSpec = { kind: 'codex' as const, binaryPath: '/bin/codex', configHome: '', auth: 'signIn' as const }
-    const ai = createAiCaller({
-      drivers: { claude: createTempClaudeDriver(spec, { io, runner }), codex: createTempCodexDriver(codexSpec, { io, runner: { complete: vi.fn() } }) },
-      models: resolveModels({}),
-      sleep: async () => {},
-    })
+    const ai = createAiCaller({ route: everyTaskOn(createTempClaudeDriver(spec, { io, runner })), sleep: async () => {} })
     await expect(ai.call('mapping', 'p')).resolves.toMatchObject({ value: { entries: [] } })
     expect(run).toHaveBeenCalledTimes(2)
   })
@@ -228,12 +228,7 @@ describe('a temporary driver is called once per attempt', () => {
     const run = vi.fn(async () => results.shift() ?? results[0]!)
     const runner = createCodexRunner({ run, sleep: async () => {} })
     const spec = { kind: 'codex' as const, binaryPath: '/bin/codex', configHome: '', auth: 'signIn' as const }
-    const claudeSpec = { kind: 'claude' as const, binaryPath: '/bin/claude', configHome: '', auth: 'signIn' as const }
-    const ai = createAiCaller({
-      drivers: { claude: createTempClaudeDriver(claudeSpec, { io, runner: { complete: vi.fn() } }), codex: createTempCodexDriver(spec, { io, runner }) },
-      models: resolveModels({ mapping: 'gpt-6.2-sol' }),
-      sleep: async () => {},
-    })
+    const ai = createAiCaller({ route: everyTaskOn(createTempCodexDriver(spec, { io, runner })), sleep: async () => {} })
     await expect(ai.call('mapping', 'p')).resolves.toMatchObject({ value: { entries: [] } })
     expect(run).toHaveBeenCalledTimes(2)
   })

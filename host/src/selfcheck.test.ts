@@ -66,6 +66,15 @@ describe('selfCheck', () => {
     expect(r.codexAuth).toEqual({ ok: false, detail: 'not checked (codex CLI missing)' })
   })
 
+  it('reports a kind with no Provider as missing and not signed in, saying to add one in settings, and reads the other', async () => {
+    const claude = driverReading({ detail: 'claude in' })
+    const r = await selfCheck({ ...base, drivers: { claude, codex: null } })
+    expect(r.claude).toEqual({ ok: true, path: base.claudePath, detail: 'found' })
+    expect(r.auth).toEqual({ ok: true, detail: 'claude in' })
+    expect(r.codex).toEqual({ ok: false, path: base.codexPath, detail: expect.stringMatching(/no codex Provider.*settings/i) })
+    expect(r.codexAuth).toEqual({ ok: false, detail: expect.stringMatching(/no codex Provider/i) })
+  })
+
   it('reads both accounts together', async () => {
     let release!: () => void
     const gate = new Promise<void>((ok) => { release = ok })

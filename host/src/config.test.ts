@@ -3,6 +3,12 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+// config.js's log, read back: the module is loaded fresh per case, the mock
+// stays the same.
+const logged = vi.hoisted(() => ({ calls: [] as unknown[][] }))
+vi.mock('./log.js', () => ({ log: (...args: unknown[]) => { logged.calls.push(args) } }))
+const warnings = (): string[] => logged.calls.filter(([level]) => level === 'warn').map(([, msg]) => String(msg))
+
 let home: string
 
 // HOME_DIR is read at module load, so each case gets a fresh dir + fresh module.
@@ -17,6 +23,7 @@ async function loadWith(config: unknown) {
 }
 
 beforeEach(() => {
+  logged.calls.length = 0
   home = mkdtempSync(join(tmpdir(), 'jff-config-'))
 })
 
@@ -25,37 +32,29 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true })
 })
 
-describe('loadConfig models', () => {
-  it('is empty when config.json is absent', async () => {
-    expect((await loadWith(undefined)).models).toEqual({})
+describe('loadConfig', () => {
+  it('keeps the bootstrap paths, the project notes paths and the database path', async () => {
+    const cfg = await loadWith({ claudePath: '/opt/tools/bin/claude', codexPath: '/opt/tools/bin/codex', projectsPaths: ['/notes/a.md', 7], dbPath: '/data/db.sqlite' })
+    expect(cfg).toMatchObject({ claudePath: '/opt/tools/bin/claude', codexPath: '/opt/tools/bin/codex', projectsPaths: ['/notes/a.md'], dbPath: '/data/db.sqlite' })
   })
 
-  it('is empty when models is missing', async () => {
-    expect((await loadWith({ claudePath: 'claude' })).models).toEqual({})
+  it('falls back to the bare CLI names and the app directory when config.json is absent, and warns of nothing', async () => {
+    const cfg = await loadWith(undefined)
+    expect(cfg).toMatchObject({ claudePath: 'claude', codexPath: 'codex', projectsPaths: [], dbPath: join(home, 'db.sqlite') })
+    expect(warnings()).toEqual([])
   })
 
-  it('is empty when models is not a plain object', async () => {
-    expect((await loadWith({ models: ['gpt-5.6-sol'] })).models).toEqual({})
+  it('ignores a models entry: the config carries no model, and the log gets one warning that says so', async () => {
+    const cfg = await loadWith({ claudePath: '/opt/tools/bin/claude', models: { generate: 'claude-fable-5-2', mapping: 'gpt-6-luna', nope: 7 } })
+    expect(cfg).not.toHaveProperty('models')
+    expect(JSON.stringify(cfg)).not.toMatch(/fable|luna/)
+    expect(warnings()).toHaveLength(1)
+    expect(warnings()[0]).toMatch(/models/)
   })
 
-  it('keeps a valid override', async () => {
-    const cfg = await loadWith({ models: { generate: 'claude-fable-5-1' } })
-    expect(cfg.models).toEqual({ generate: 'claude-fable-5-1' })
-  })
-
-  it('drops an unknown task key', async () => {
-    const cfg = await loadWith({ models: { generate: 'claude-opus-5', nope: 'x' } })
-    expect(cfg.models).toEqual({ generate: 'claude-opus-5' })
-  })
-
-  it('drops a non-string value', async () => {
-    const cfg = await loadWith({ models: { generate: 7, mapping: 'gpt-5.6-sol' } })
-    expect(cfg.models).toEqual({ mapping: 'gpt-5.6-sol' })
-  })
-
-  it('drops an empty string', async () => {
-    const cfg = await loadWith({ models: { generate: '' } })
-    expect(cfg.models).toEqual({})
+  it('writes no warning when models is absent', async () => {
+    await loadWith({ claudePath: '/opt/tools/bin/claude' })
+    expect(warnings()).toEqual([])
   })
 
   it('leaves authCachePath non-overridable', async () => {

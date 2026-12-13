@@ -1,30 +1,32 @@
 import type Database from 'better-sqlite3'
-import type { HostResponse } from '@jff/shared'
+import type { HostResponse, Provider } from '@jff/shared'
 import { createAiCaller, type SleepFn } from './ai/aiCaller.js'
 import { PROVIDER_KINDS, type DriverRegistry, type ProviderDriver, type ProviderKind } from './ai/driver.js'
+import { createProviderPool, type ProviderPool } from './ai/providerPool.js'
 import type { HostConfig } from './config.js'
 import { DatabaseTooNew } from './db/migrations.js'
+import { listProviders } from './db/providers.js'
 import { openDbReadOnly } from './db/repos.js'
 import { encodeMessage, FrameReader, MessageTooLarge } from './framing.js'
 import { handleRaw, type HandlerDeps } from './handlers.js'
-import type { ResolvedModels } from './llm/models.js'
 import { log } from './log.js'
 import type { MailAccountDriver } from './mail/account.js'
 import { createMailRequests } from './mail/requests.js'
 import type { SecretStore } from './mail/secretStore.js'
+import { bootstrapProviders } from './providerBootstrap.js'
+import { createProviderRouter } from './providerDefaults.js'
 import { selfCheck } from './selfcheck.js'
 
 /** Everything the Native host runs on. The shipped entry (index.ts) builds the
  *  real ones; a test passes its own. */
 export interface HostDeps {
   config: HostConfig
-  /** The model table with the `config.json` overrides applied. */
-  models: ResolvedModels
   /** Opens the database at a path, migrated. Throws DatabaseTooNew for a file
    *  a newer version of the tool wrote. */
   openDb: (path: string) => Database.Database
-  /** Each kind of Provider to its driver. The shipped entry passes the real
-   *  registry; a test, and the test-only entry, pass their own. */
+  /** Each kind of Provider to the factory of its driver: the Native host
+   *  builds one driver per Provider from its row. The shipped entry passes
+   *  the real registry; a test, and the test-only entry, pass their own. */
   drivers: DriverRegistry
   /** The AI caller's wait before a retry. Absent, a real timer. */
   sleep?: SleepFn
@@ -48,21 +50,25 @@ export interface HostDeps {
 export function startHost(deps: HostDeps): void {
   const { config, output } = deps
   const { db, refusal } = openOrRefuse(deps.openDb, config.dbPath)
-  const drivers = buildDrivers(deps.drivers, config)
+  const pool = createProviderPool(deps.drivers)
+  const bootstrapPaths: Record<ProviderKind, string> = { claude: config.claudePath, codex: config.codexPath }
 
   const handlerDeps: HandlerDeps = {
     db, config,
-    ai: createAiCaller({ drivers, models: deps.models, ...(deps.sleep === undefined ? {} : { sleep: deps.sleep }) }),
+    ai: createAiCaller({ route: createProviderRouter(db, pool), ...(deps.sleep === undefined ? {} : { sleep: deps.sleep }) }),
     mail: createMailRequests(deps.mail),
     ...(refusal === undefined ? {} : { dbRefusal: refusal }),
-    selfCheckFn: () => selfCheck({
-      drivers,
-      claudePath: config.claudePath,
-      codexPath: config.codexPath,
-      dbPath: config.dbPath,
-      dbOk: () => { try { db.prepare('SELECT 1').get(); return true } catch { return false } },
-      ...(refusal === undefined ? {} : { dbRefusal: refusal }),
-    }),
+    selfCheckFn: async () => {
+      const first = await firstOfEachKind(db, pool)
+      return selfCheck({
+        drivers: { claude: first.claude?.driver ?? null, codex: first.codex?.driver ?? null },
+        claudePath: first.claude?.provider.binaryPath ?? bootstrapPaths.claude,
+        codexPath: first.codex?.provider.binaryPath ?? bootstrapPaths.codex,
+        dbPath: config.dbPath,
+        dbOk: () => { try { db.prepare('SELECT 1').get(); return true } catch { return false } },
+        ...(refusal === undefined ? {} : { dbRefusal: refusal }),
+      })
+    },
   }
 
   const write = (res: HostResponse): void => {
@@ -82,7 +88,10 @@ export function startHost(deps: HostDeps): void {
 
   const reader = new FrameReader()
   // Serialize handling so SQLite never sees concurrent writers from one port.
-  let queue: Promise<void> = Promise.resolve()
+  // The first start's Provider bootstrap goes first: no request is answered
+  // before it. A refused database is never written, so it gets none.
+  let queue: Promise<void> = refusal !== undefined ? Promise.resolve() : bootstrapProviders(db, deps.drivers, bootstrapPaths)
+    .then(() => {}, (e: unknown) => { log('error', 'the Provider bootstrap failed', { message: String(e) }) })
 
   deps.input.on('data', (chunk: Buffer) => {
     for (const raw of reader.push(chunk)) {
@@ -93,24 +102,28 @@ export function startHost(deps: HostDeps): void {
   // hand, and then the process exits.
   deps.input.on('end', () => {
     log('info', 'stdin closed, exiting')
-    void stopAll(drivers).finally(() => deps.exit(0))
+    void pool.stopAll().finally(() => deps.exit(0))
   })
-  log('info', 'host started', { dbPath: config.dbPath, claudePath: config.claudePath, refused: refusal !== undefined })
+  log('info', 'host started', { dbPath: config.dbPath, refused: refusal !== undefined })
 }
 
-/** One driver per kind, each pointed at the CLI `config.json` names, on its
- *  own sign-in in the CLI's default config home. */
-function buildDrivers(registry: DriverRegistry, config: HostConfig): Record<ProviderKind, ProviderDriver> {
-  const binary: Record<ProviderKind, string> = { claude: config.claudePath, codex: config.codexPath }
-  const out = {} as Record<ProviderKind, ProviderDriver>
-  for (const kind of PROVIDER_KINDS) out[kind] = registry[kind]({ kind, binaryPath: binary[kind], configHome: '', auth: 'signIn' })
+/**
+ * Each kind's first Provider and its live driver, read from the database now,
+ * after the drivers of removed Providers are stopped. A database that cannot
+ * be read (one a newer version wrote) has none.
+ */
+async function firstOfEachKind(
+  db: Database.Database, pool: ProviderPool,
+): Promise<Partial<Record<ProviderKind, { provider: Provider; driver: ProviderDriver }>>> {
+  let providers: Provider[]
+  try { providers = listProviders(db) } catch { providers = [] }
+  await pool.sync(providers)
+  const out: Partial<Record<ProviderKind, { provider: Provider; driver: ProviderDriver }>> = {}
+  for (const kind of PROVIDER_KINDS) {
+    const provider = providers.find((p) => p.kind === kind)
+    if (provider !== undefined) out[kind] = { provider, driver: await pool.driverFor(provider) }
+  }
   return out
-}
-
-async function stopAll(drivers: Record<ProviderKind, ProviderDriver>): Promise<void> {
-  await Promise.all(PROVIDER_KINDS.map(async (kind) => {
-    try { await drivers[kind].stop() } catch (e) { log('warn', 'a driver did not stop cleanly', { kind, message: String(e) }) }
-  }))
 }
 
 function openOrRefuse(

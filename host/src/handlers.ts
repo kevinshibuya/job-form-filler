@@ -13,6 +13,7 @@ import {
   setProfile, upsertAnswer,
 } from './db/repos.js'
 import { endSession, recordSession } from './db/sessionRecords.js'
+import { addProvider, editProvider, listProviders, removeProvider } from './db/providers.js'
 import type { AiCaller } from './ai/aiCaller.js'
 import { AiCallError } from './ai/driver.js'
 import { buildProfileSummary, runGeneration, sanitizeDraft, type FormAnswerInput } from './llm/generate.js'
@@ -112,6 +113,10 @@ export async function handleRaw(deps: HandlerDeps, raw: unknown): Promise<HostRe
 function logResolution(method: 'resolve.first' | 'resolve.mapping', params: ResolveParams): void {
   log('info', method, { ats: params.ats ?? 'generic', epoch: params.epoch, fields: params.fields.length })
 }
+
+/** Until the API key ticket lands, a Provider uses the sign-in its config
+ *  home holds (spec #120). */
+const API_KEY_NOT_YET = 'An API key Provider is not available yet: a Provider uses the sign-in its CLI already holds.'
 
 const noMail = (requestId: string): HostResponse => fail(requestId, 'process', 'this Native host has no Mail account driver')
 
@@ -350,6 +355,32 @@ async function compute(deps: HandlerDeps, req: HostRequest): Promise<HostRespons
       // Discard ends the Session as discarded. An end already recorded stays.
       case 'session.discard':
         return ok(req.requestId, endSession(db, req.params.id, 'discarded'))
+
+      // Providers (ticket #127). A change reaches every Native host process
+      // at its next AI call: each compares its drivers with the rows then.
+      case 'providers.list':
+        return ok(req.requestId, {
+          providers: listProviders(db),
+          bootstrapPaths: { claude: deps.config.claudePath, codex: deps.config.codexPath },
+        })
+
+      case 'providers.add': {
+        if (req.params.auth === 'apiKey') return fail(req.requestId, 'bad_request', API_KEY_NOT_YET)
+        const { kind, name, binaryPath } = req.params
+        return ok(req.requestId, addProvider(db, { kind, name, binaryPath, configHome: req.params.configHome ?? '', auth: 'signIn' }))
+      }
+
+      case 'providers.edit': {
+        const { id, ...patch } = req.params
+        if (patch.auth === 'apiKey') return fail(req.requestId, 'bad_request', API_KEY_NOT_YET)
+        const edited = editProvider(db, id, patch)
+        return edited === null ? fail(req.requestId, 'bad_request', `no Provider has the id ${id}`) : ok(req.requestId, edited)
+      }
+
+      case 'providers.remove':
+        return removeProvider(db, req.params.id)
+          ? ok(req.requestId, { removed: req.params.id })
+          : fail(req.requestId, 'bad_request', `no Provider has the id ${req.params.id}`)
 
       // One Applied job's stored texts, read when the user opens it, so the
       // list stays small.

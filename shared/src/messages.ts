@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { CityPartsSchema, EnumFieldSchema, FieldClassSchema, FieldHandleSchema, PhonePartsSchema, ResolutionSchema } from './field.js'
 import { FIELD_KEYS } from './keys.js'
 import { CaptureSaveParamsSchema } from './capture.js'
+import { ProviderAddParamsSchema, ProviderEditParamsSchema, ProviderIdSchema } from './providers.js'
 
 // Re-exported so `./messages.js` alone carries the field-identity types it
 // builds its request/response schemas from (see shared/src/messages.test.ts).
@@ -605,6 +606,13 @@ export const HostRequestSchema = z.discriminatedUnion('method', [
   // request; closing the tab reports nothing.
   z.object({ requestId: z.string().min(1), method: z.literal('session.record'), params: SessionRecordParamsSchema }),
   z.object({ requestId: z.string().min(1), method: z.literal('session.discard'), params: z.object({ id: SessionIdSchema }).strict() }),
+  // Providers (spec #120, ticket #127): list, add, edit and remove. The list
+  // also answers the bootstrap path of each kind. Add and edit answer the
+  // Provider as it now stands.
+  z.object({ requestId: z.string().min(1), method: z.literal('providers.list'), params: z.object({}).passthrough() }),
+  z.object({ requestId: z.string().min(1), method: z.literal('providers.add'), params: ProviderAddParamsSchema }),
+  z.object({ requestId: z.string().min(1), method: z.literal('providers.edit'), params: ProviderEditParamsSchema }),
+  z.object({ requestId: z.string().min(1), method: z.literal('providers.remove'), params: z.object({ id: ProviderIdSchema }).strict() }),
   // One Applied job's stored texts, read when the user opens it (spec #66).
   z.object({ requestId: z.string().min(1), method: z.literal('applied.get'), params: z.object({ id: z.number().int().positive() }) }),
   // A Capture (spec #41): the cleaned page and what the Scan decided, written

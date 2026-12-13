@@ -1,6 +1,5 @@
-import type { Task } from '@jff/shared'
-import type { ResolvedModels } from '../llm/models.js'
-import { AiCallError, asAiCallError, isTransient, type ProviderDriver, type ProviderKind, type RunResult, type Usage } from './driver.js'
+import type { Provider, Task } from '@jff/shared'
+import { AiCallError, asAiCallError, isTransient, type ProviderDriver, type RunResult, type Usage } from './driver.js'
 import { REPLY_SCHEMAS, type TaskReply } from './replySchemas.js'
 
 /** What a call site may add to a Task and a prompt. */
@@ -45,29 +44,28 @@ export type SleepFn = (ms: number) => Promise<void>
 /** The wait before the one retry of a transient failure, as the runners had it. */
 export const RETRY_WAIT_MS = 2_000
 
-/** The two writers' Tasks and the Application email's check run on the Claude
- *  Code CLI whatever their model id, as they did before the AI caller. */
-const ALWAYS_ON_CLAUDE: ReadonlySet<Task> = new Set<Task>(['generate', 'applicationEmail', 'applicationEmailCheck'])
-
 /** The two checks degrade on their first failure (ADR 0004): a second attempt
  *  costs more than an unchecked Draft. */
 const SINGLE_ATTEMPT: ReadonlySet<Task> = new Set<Task>(['reviewDraft', 'applicationEmailCheck'])
 
-/** A model id the Claude Code CLI runs. Anything else is Codex's. */
-export function isClaudeModel(model: string): boolean {
-  return model.startsWith('claude-')
+/** Where one AI call runs: a Provider, its live driver, a model and an effort. */
+export interface Route {
+  provider: Pick<Provider, 'id' | 'name' | 'kind'>
+  driver: ProviderDriver
+  model: string
+  /** null: the model's own default effort. */
+  effort: string | null
 }
 
-/** The kind of Provider a Task runs on, given its model. */
-export function kindFor(task: Task, model: string): ProviderKind {
-  return ALWAYS_ON_CLAUDE.has(task) || isClaudeModel(model) ? 'claude' : 'codex'
-}
+/** Works out a Task's Route at the time of its AI call. A Task with nowhere
+ *  to run throws an AiCallError that says so. */
+export type Router = (task: Task) => Route | Promise<Route>
 
 export interface AiCallerDeps {
-  /** The driver of each kind of Provider, as the Native host built them. */
-  drivers: Readonly<Record<ProviderKind, ProviderDriver>>
-  /** The model table with the `config.json` overrides applied. */
-  models: ResolvedModels
+  /** Where each Task runs, asked once per AI call: its retry stays on the
+   *  same driver and model. The Native host's router reads the Providers
+   *  from the database (providerDefaults.ts). */
+  route: Router
   /** The wait before a retry. Injected so a test does not sleep. */
   sleep?: SleepFn
 }
@@ -78,15 +76,14 @@ export function createAiCaller(deps: AiCallerDeps): AiCaller {
   const sleep = deps.sleep ?? realSleep
   return {
     async call<K extends Task>(task: K, prompt: string, ctx: AiCallContext = {}): Promise<AiReply<TaskReply<K>>> {
-      const model = deps.models[task]
-      const driver = deps.drivers[kindFor(task, model)]
+      const { driver, model, effort } = await deps.route(task)
       const schema = REPLY_SCHEMAS[task]
       const attempts = SINGLE_ATTEMPT.has(task) ? 1 : 2
       let out: RunResult
       for (let attempt = 1; ; attempt++) {
         try {
           out = await driver.run({
-            task, prompt, model, effort: null, schema: schema.json,
+            task, prompt, model, effort, schema: schema.json,
             timeoutMs: ctx.timeoutMs ?? null,
             ...(ctx.onText === undefined ? {} : { onText: ctx.onText }),
           })

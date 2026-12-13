@@ -4,7 +4,7 @@ import { EmailDraftResultSchema, type EmailDraftParams, type HostRequest, type H
 import { openDb, setProfile } from './db/repos.js'
 import { handleRaw, handleRequest, type HandlerDeps } from './handlers.js'
 import { aiOn, scriptedProvider, type FakeEntry, type FakeProvider } from './testing/fakeAi.js'
-import { resolveModels, type ResolvedModels } from './llm/models.js'
+import type { TaskModels } from './testing/route.js'
 
 // Ticket #72 at the Native host's request seam: `email.draft` goes through the
 // request handler with a real in-memory database and the scripted fake
@@ -25,11 +25,11 @@ const checkPrompt = (): string => provider.callsOf('applicationEmailCheck').at(-
 
 const CONFIG: HandlerDeps['config'] = {
   claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json',
-  capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt', models: {},
+  capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt'
 }
 
 /** The fake Provider, on a model table. */
-const aiWith = (models: ResolvedModels): HandlerDeps['ai'] => aiOn(provider, { models })
+const aiWith = (models: TaskModels): HandlerDeps['ai'] => aiOn(provider, { models })
 
 beforeEach(() => {
   db = openDb(':memory:')
@@ -45,7 +45,7 @@ beforeEach(() => {
   })
   deps = {
     db,
-    ai: aiWith(resolveModels({})),
+    ai: aiWith({}),
     config: CONFIG,
     selfCheckFn: async () => { throw new Error('not used') },
   }
@@ -155,23 +155,23 @@ describe('email.draft', () => {
     }
   })
 
-  it('runs the writer and the Draft check on claude-opus-5-5, and asks no other model', async () => {
+  it('with both kinds of Provider, runs the writer on claude-opus-5-5 and the Draft check on gpt-6.2-sol, and asks no other model', async () => {
     await drafted(POSTING)
     expect(provider.calls.map((c) => [c.task, c.model])).toEqual([
       ['applicationEmail', 'claude-opus-5-5'],
-      ['applicationEmailCheck', 'claude-opus-5-5'],
+      ['applicationEmailCheck', 'gpt-6.2-sol'],
     ])
   })
 
-  it('runs the Draft check on the model the config names for applicationEmailCheck', async () => {
-    deps = { ...deps, ai: aiWith(resolveModels({ applicationEmailCheck: 'claude-sonnet-5-5' })) }
+  it('runs the Draft check on the model its route names', async () => {
+    deps = { ...deps, ai: aiWith({ applicationEmailCheck: 'claude-sonnet-5-5' }) }
     await drafted(POSTING)
     expect(provider.callsOf('applicationEmailCheck')[0]).toMatchObject({ model: 'claude-sonnet-5-5' })
     expect(writerCalls()[0]).toMatchObject({ model: 'claude-opus-5-5' })
   })
 
-  it('runs the writer on the model the config names for applicationEmail', async () => {
-    deps = { ...deps, ai: aiWith(resolveModels({ applicationEmail: 'claude-sonnet-5-5' })) }
+  it('runs the writer on the model its route names', async () => {
+    deps = { ...deps, ai: aiWith({ applicationEmail: 'claude-sonnet-5-5' }) }
     const out = await drafted(POSTING)
     expect(writerCalls()[0]).toMatchObject({ model: 'claude-sonnet-5-5' })
     expect(out.model).toBe('claude-sonnet-5-5')

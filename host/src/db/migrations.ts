@@ -164,6 +164,31 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX sessions_by_start ON sessions (started_at);
     `),
   },
+  {
+    version: 10,
+    name: 'Providers',
+    // Each Provider the tool runs AI calls on (ticket #127, ADR 0002). An
+    // empty config home is the CLI's own default. AUTOINCREMENT: a removed
+    // Provider's id is never given to another, since a Native host keeps a
+    // driver per id and the id is the order of creation that picks a default.
+    // The bootstrap marker's one row says the first-start bootstrap ran, so a
+    // user who removed every Provider does not get them back.
+    up: (db) => db.exec(`
+      CREATE TABLE providers (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind        TEXT NOT NULL CHECK (kind IN ('claude', 'codex')),
+        name        TEXT NOT NULL,
+        binary_path TEXT NOT NULL,
+        config_home TEXT NOT NULL DEFAULT '',
+        auth        TEXT NOT NULL DEFAULT 'signIn' CHECK (auth IN ('signIn', 'apiKey')),
+        created_at  TEXT NOT NULL
+      );
+      CREATE TABLE providers_bootstrap (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        at TEXT NOT NULL
+      );
+    `),
+  },
 ]
 
 /** The file carries a schema version this Native host does not know: a newer

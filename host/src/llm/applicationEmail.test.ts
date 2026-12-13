@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { aiOn, scriptedProvider, type FakeEntry } from '../testing/fakeAi.js'
 import { aiAnswering } from '../testing/stubDriver.js'
-import { resolveModels } from './models.js'
 import {
   assembleApplicationEmail, buildApplicationEmailPrompt, draftApplicationEmail, linkAndAddressSentences, profileName,
   type ApplicationEmailInput,
@@ -37,7 +36,7 @@ const input = (patch: Partial<ApplicationEmailInput> = {}): ApplicationEmailInpu
 
 const PROSE = 'Hello,\n\nI would like to apply for the analyst role at Acme. I spent five years as an analyst at Example Ltd.'
 
-const MODELS = resolveModels({ applicationEmail: 'claude-opus-5-5', applicationEmailCheck: 'gpt-6.1-sol' })
+const MODELS = { applicationEmail: 'claude-opus-5-5', applicationEmailCheck: 'gpt-6.1-sol' }
 
 /** The fake Provider: `writerReply` answers the Application email, `check` its Draft check. */
 function scripted(writerReply: unknown, check: FakeEntry) {

@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { HOST_ERROR_KINDS, type HostErrorKind, type Task } from '@jff/shared'
+import { HOST_ERROR_KINDS, type HostErrorKind, type ProviderKind, type Task } from '@jff/shared'
 import type { JsonSchema } from './replySchemas.js'
 
 /**
@@ -9,8 +9,7 @@ import type { JsonSchema } from './replySchemas.js'
  * windows, and stop.
  */
 
-export type ProviderKind = 'claude' | 'codex'
-export const PROVIDER_KINDS: readonly ProviderKind[] = ['claude', 'codex']
+export { PROVIDER_KINDS, type ProviderKind } from '@jff/shared'
 
 /** What a driver is built from. An empty config home means the CLI's own default. */
 export interface ProviderSpec {

@@ -4,7 +4,6 @@ import type { EnumField, Resolution } from '@jff/shared'
 import { openDb, setProfile, setAnswerBank, upsertAnswer, getAnswerById } from '../db/repos.js'
 import { resolveFirst, resolveMapping } from './waterfall.js'
 import type { MappingDecision } from '../llm/mapping.js'
-import { resolveModels } from '../llm/models.js'
 import { mappingReply, aiOn, scriptedProvider, type FakeProvider } from '../testing/fakeAi.js'
 import { aiAnswering } from '../testing/stubDriver.js'
 import { normalizeQuestion } from './normalize.js'
@@ -47,7 +46,7 @@ function first(fields: EnumField[]): (Resolution | typeof PENDING)[] {
 
 /** The Mapping step (`resolve.mapping`) over the given Fields. */
 const mapped = (provider: FakeProvider, fields: EnumField[]) =>
-  resolveMapping({ db, ai: aiOn(provider, { models: resolveModels({ mapping: 'gpt-6.2-sol' }) }), mappingTimeoutMs: 240_000 }, input(fields))
+  resolveMapping({ db, ai: aiOn(provider, { models: { mapping: 'gpt-6.2-sol' } }), mappingTimeoutMs: 240_000 }, input(fields))
 
 beforeEach(() => {
   db = openDb(':memory:')

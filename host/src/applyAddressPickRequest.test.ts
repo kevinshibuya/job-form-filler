@@ -1,14 +1,10 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { describe, it, expect, beforeEach } from 'vitest'
 import type Database from 'better-sqlite3'
 import type { ApplyAddressPickParams, HostRequest, HostResponse } from '@jff/shared'
 import { openDb, setProfile } from './db/repos.js'
 import { handleRaw, handleRequest, type HandlerDeps } from './handlers.js'
 import { aiAnswering } from './testing/stubDriver.js'
 import { aiOn, scriptedProvider, type FakeProvider } from './testing/fakeAi.js'
-import { resolveModels } from './llm/models.js'
 
 // Ticket #71 at the Native host's request seam: `applyAddress.pick` goes
 // through the request handler with a real in-memory database and the scripted
@@ -21,7 +17,7 @@ let provider: FakeProvider
 
 const CONFIG: HandlerDeps['config'] = {
   claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json',
-  capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt', models: {},
+  capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt'
 }
 
 beforeEach(() => {
@@ -104,27 +100,10 @@ describe('applyAddress.pick', () => {
     for (const other of ['Ada', 'Lovelace', 'ada@example.com', '5550100', 'Paris']) expect(prompt).not.toContain(other)
   })
 
-  it('runs one Apply address pick, on claude-opus-5-5 by default', async () => {
+  it('runs one Apply address pick, on gpt-6.2-sol by default with both kinds of Provider', async () => {
     await pick(CAREERS)
     expect(provider.calls).toHaveLength(1)
-    expect(provider.calls[0]).toMatchObject({ task: 'applyAddressPick', model: 'claude-opus-5-5' })
-  })
-
-  it('runs on the model the config overrides it with', async () => {
-    const home = mkdtempSync(join(tmpdir(), 'jff-pick-config-'))
-    try {
-      writeFileSync(join(home, 'config.json'), JSON.stringify({ models: { applyAddressPick: 'gpt-6-astra' } }), 'utf8')
-      vi.resetModules()
-      process.env.JFF_HOME = home
-      const { loadConfig } = await import('./config.js')
-      const config = await loadConfig()
-      deps = { ...deps, config, ai: aiOn(provider, { models: resolveModels(config.models) }) }
-    } finally {
-      delete process.env.JFF_HOME
-      rmSync(home, { recursive: true, force: true })
-    }
-    await pick(CAREERS)
-    expect(provider.callsOf('applyAddressPick')[0]).toMatchObject({ model: 'gpt-6-astra' })
+    expect(provider.calls[0]).toMatchObject({ task: 'applyAddressPick', model: 'gpt-6.2-sol' })
   })
 
   it('refuses a request with no candidate and asks no model', async () => {

@@ -4,7 +4,6 @@
 import { realTempAccountIo, tempRegistry } from './ai/tempDrivers.js'
 import { loadConfig } from './config.js'
 import { openDb } from './db/repos.js'
-import { resolveModels } from './llm/models.js'
 import { log } from './log.js'
 import { createGmailDriver } from './mail/gmail.js'
 import { realHttp } from './mail/net.js'
@@ -17,7 +16,6 @@ const config = loadConfig()
 
 startHost({
   config,
-  models: resolveModels(config.models),
   openDb: (path) => openDb(path),
   // The temporary drivers, around the one-shot CLI runners, until the real
   // drivers land (spec #120).

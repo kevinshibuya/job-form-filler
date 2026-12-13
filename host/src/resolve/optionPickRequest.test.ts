@@ -5,7 +5,6 @@ import { openDb, setAnswerBank, setProfile } from '../db/repos.js'
 import { handleRequest, type HandlerDeps } from '../handlers.js'
 import { aiAnswering } from '../testing/stubDriver.js'
 import { aiOn, scriptedProvider, type FakeProvider } from '../testing/fakeAi.js'
-import { resolveModels } from '../llm/models.js'
 
 // Ticket #31 at seam 2 of spec #6: the `option.pick` request goes through the
 // host's request handler with a real in-memory database and the scripted
@@ -26,8 +25,8 @@ beforeEach(() => {
   setAnswerBank(db, { relocate: 'Yes' })
   deps = {
     db,
-    ai: aiOn(provider, { models: resolveModels({ optionPick: 'gpt-pick-test' }) }),
-    config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt', models: {} },
+    ai: aiOn(provider, { models: { optionPick: 'gpt-pick-test' } }),
+    config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt' },
     selfCheckFn: async () => { throw new Error('not used') },
   }
 })

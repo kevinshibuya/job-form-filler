@@ -4,7 +4,6 @@ import { openDb, setProfile, getProfile, getAnswerBank, getSelector, getLearnedM
 import { handleRequest, type HandlerDeps } from './handlers.js'
 import { factsReply, mappingReply, aiOn, scriptedProvider, type FakeOutcome, type FakeProvider } from './testing/fakeAi.js'
 import { HostRequestSchema, type Task } from '@jff/shared'
-import { resolveModels } from './llm/models.js'
 import { log } from './log.js'
 
 // The host log is a file under the real home directory: no test writes to it.
@@ -24,7 +23,7 @@ function queue(task: Task, ...outcomes: FakeOutcome[]): void {
 /** The prompt of a Task's first call. */
 const promptOf = (task: Task): string => provider.callsOf(task)[0]!.prompt
 
-/** The Generation model resolveModels({}) names: every reply carries it. */
+/** Generation's default model: every reply carries it. */
 const WRITER = 'claude-opus-5-5'
 
 const genReq = (requestId: string) => ({
@@ -39,7 +38,7 @@ beforeEach(() => {
   deps = {
     db,
     ai: aiOn(provider),
-    config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt', models: {} },
+    config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt' },
     selfCheckFn: async () => ({
       node: { ok: true, version: 'v20.0.0' },
       claude: { ok: true, path: '/bin/true', detail: 'found' },
@@ -304,14 +303,14 @@ describe('applied.* (A1)', () => {
     expect(jobs.map((j) => j.jobTitle)).toEqual(['B', 'A'])
   })
 
-  it('facts.extract runs one fact extraction on claude-opus-5-5 with the 240s budget, and no other call', async () => {
+  it('facts.extract runs one fact extraction on gpt-6.2-sol with the 240s budget, and no other call', async () => {
     queue('factsExtract', { reply: factsReply({ email: 'ada@example.com' }) })
     const r = await handleRequest(deps, { requestId: 'f1', method: 'facts.extract', params: { cvText: 'CV text' } })
     expect(r.ok).toBe(true)
-    expect(provider.calls.map((c) => [c.task, c.model, c.timeoutMs])).toEqual([['factsExtract', 'claude-opus-5-5', 240_000]])
+    expect(provider.calls.map((c) => [c.task, c.model, c.timeoutMs])).toEqual([['factsExtract', 'gpt-6.2-sol', 240_000]])
   })
 
-  it('resolve.mapping runs one Mapping on claude-opus-5-5 with the 240s budget, and no other call', async () => {
+  it('resolve.mapping runs one Mapping on gpt-6.2-sol with the 240s budget, and no other call', async () => {
     queue('mapping', { reply: mappingReply([{ ref: '0:1', decision: 'custom', knownKey: null, answerId: null }]) })
     const r = await handleRequest(deps, {
       requestId: 'r1', method: 'resolve.mapping',
@@ -326,7 +325,7 @@ describe('applied.* (A1)', () => {
       },
     })
     expect(r.ok).toBe(true)
-    expect(provider.calls.map((c) => [c.task, c.model, c.timeoutMs])).toEqual([['mapping', 'claude-opus-5-5', 240_000]])
+    expect(provider.calls.map((c) => [c.task, c.model, c.timeoutMs])).toEqual([['mapping', 'gpt-6.2-sol', 240_000]])
   })
 
   it('a not_authed on facts.extract surfaces as the not_authed host error', async () => {

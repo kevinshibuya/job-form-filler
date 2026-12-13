@@ -23,7 +23,6 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { HOME_DIR, loadConfig } from '../../dist/config.js'
 import { openDb } from '../../dist/db/repos.js'
-import { resolveModels } from '../../dist/llm/models.js'
 import { log } from '../../dist/log.js'
 import { startHost } from '../../dist/startHost.js'
 import { createFakeMailDriver } from './driver.mjs'
@@ -49,8 +48,10 @@ const scriptPath = process.env.JFF_FAKE_PROVIDER_SCRIPT ?? ''
 if (scriptPath === '') throw new Error('the test-only host needs JFF_FAKE_PROVIDER_SCRIPT: the path of the fake Provider\'s script module')
 const { default: script } = await import(pathToFileURL(scriptPath).href)
 
-/** Each kind of Provider is the scripted fake. A call the script does not
- *  cover is logged, so the test's stderr names its Task. */
+/** Each kind of Provider is the scripted fake: the Native host builds one
+ *  for each Provider, and the first start creates one Provider of each kind,
+ *  since the fake reads as installed and signed in. A call the script does
+ *  not cover is logged, so the test's stderr names its Task. */
 const fakeProvider = () => createFakeProvider(script, {
   onUncovered: (message) => log('error', 'the fake Provider was not scripted for a call', { message }),
 })
@@ -73,7 +74,6 @@ log('info', 'test-only entry: fake Provider, fake Mail account driver and secret
 
 startHost({
   config,
-  models: resolveModels(config.models),
   openDb: (path) => openDb(path),
   drivers: { claude: fakeProvider, codex: fakeProvider },
   mail: { driver, secrets: createFakeSecretStore() },

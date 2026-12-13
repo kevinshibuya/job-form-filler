@@ -2,7 +2,6 @@ import { describe, it, expect } from 'vitest'
 import { FIELD_KEYS } from '@jff/shared'
 import { aiOn, scriptedProvider } from '../testing/fakeAi.js'
 import { aiAnswering } from '../testing/stubDriver.js'
-import { resolveModels } from './models.js'
 import { buildFactsExtractPrompt, runFactsExtract } from './factsExtract.js'
 
 describe('buildFactsExtractPrompt', () => {
@@ -29,7 +28,7 @@ const facts = (stated: Record<string, string>): Record<string, string | null> =>
 describe('runFactsExtract', () => {
   it('returns the stated keys with non-empty trimmed values, and stores nothing for a null key', async () => {
     const provider = scriptedProvider({ tasks: { factsExtract: { reply: facts({ email: 'ada@example.com', salary: ' R$ 18k ', github: '' }) } } })
-    await expect(runFactsExtract(aiOn(provider, { models: resolveModels({ factsExtract: 'gpt-5.6-sol' }) }), 'CV')).resolves.toEqual({ email: 'ada@example.com', salary: 'R$ 18k' })
+    await expect(runFactsExtract(aiOn(provider, { models: { factsExtract: 'gpt-5.6-sol' } }), 'CV')).resolves.toEqual({ email: 'ada@example.com', salary: 'R$ 18k' })
   })
 
   it('fails as unusable output on a reply that leaves a key out, as the Resume stated nothing of it', async () => {
@@ -60,7 +59,7 @@ describe('the five new Known keys', () => {
         },
       },
     })
-    await expect(runFactsExtract(aiOn(provider, { models: resolveModels({ factsExtract: 'gpt-6.1-sol' }) }), 'Ada Lovelace, Mathematician at Analytical Engines Ltd, London, United Kingdom'))
+    await expect(runFactsExtract(aiOn(provider, { models: { factsExtract: 'gpt-6.1-sol' } }), 'Ada Lovelace, Mathematician at Analytical Engines Ltd, London, United Kingdom'))
       .resolves.toEqual({
         fullName: 'Ada Lovelace', location: 'London, UK', city: 'London', region: 'Greater London', country: 'United Kingdom',
         currentCompany: 'Analytical Engines Ltd', currentTitle: 'Mathematician',

@@ -67,7 +67,7 @@ beforeEach(() => {
     ai: aiOn(scriptedProvider()),
     config: {
       claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:',
-      authCachePath: join(tmp, 'auth.json'), capturesDir, privateStringsPath, models: {},
+      authCachePath: join(tmp, 'auth.json'), capturesDir, privateStringsPath
     },
     selfCheckFn: async () => { throw new Error('not in this test') },
   }

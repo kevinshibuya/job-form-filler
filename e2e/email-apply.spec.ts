@@ -51,6 +51,13 @@ test('a Job posting with no form goes from Scan to a sent Application email and 
     seedOnboardedProfile(host.dbPath)
     await seedResume(ext)
 
+    // The first start created one Provider of each kind: the fake reads as
+    // installed and signed in at both bootstrap paths.
+    const providers = await host.request({ requestId: crypto.randomUUID(), method: 'providers.list', params: {} })
+    expect(providers).toMatchObject({ ok: true })
+    expect((providers as { result: { providers: { kind: string; name: string }[] } }).result.providers.map((p) => [p.kind, p.name]))
+      .toEqual([['claude', 'Claude Code'], ['codex', 'Codex']])
+
     // Connect the fake Mail account through the Native host's own requests,
     // as the settings page does: the sign-in returns at once.
     const started = await host.request({

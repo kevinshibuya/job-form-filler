@@ -6,12 +6,11 @@ import { dirname, join, resolve } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import DatabaseCtor from 'better-sqlite3'
-import type { HostResponse } from '@jff/shared'
+import type { HostResponse, ProvidersList } from '@jff/shared'
 import { MIGRATIONS } from './db/migrations.js'
 import { getProfile, openDb, setProfile } from './db/repos.js'
 import { encodeMessage, FrameReader } from './framing.js'
 import { UNKNOWN_USAGE, readLimitsSafely, type DriverRegistry, type ProviderDriver, type ProviderSpec } from './ai/driver.js'
-import { resolveModels } from './llm/models.js'
 import { startHost, type HostDeps } from './startHost.js'
 import { createFakeMailDriver } from '../testing/jffFakeMail/driver.mjs'
 import { createFakeSecretStore } from '../testing/jffFakeMail/secretStore.mjs'
@@ -93,9 +92,8 @@ function startInProcess(dbPath: string): {
     config: {
       claudePath: '/nonexistent/claude', codexPath: '/nonexistent/codex', projectsPaths: [], dbPath,
       authCachePath: '/nonexistent/auth.json', capturesDir: '/nonexistent/captures',
-      privateStringsPath: '/nonexistent/private-strings.txt', models: {},
+      privateStringsPath: '/nonexistent/private-strings.txt'
     },
-    models: resolveModels({}),
     openDb: (path) => openDb(path),
     drivers: registry,
     sleep: async () => {},
@@ -136,16 +134,24 @@ describe('startHost', () => {
     await vi.waitFor(() => expect(host.exit).toHaveBeenCalledWith(0))
   })
 
-  it('builds one driver per kind from the CLI paths in the config, and stops every one before it exits', async () => {
+  it('before its first request, creates a Provider for each CLI signed in at its config path; builds a driver per Provider at its first AI call, and stops every one before it exits', async () => {
     const host = startInProcess(join(tempHome(), 'db.sqlite'))
-    expect(host.built).toEqual([
-      { kind: 'claude', binaryPath: '/nonexistent/claude', configHome: '', auth: 'signIn' },
-      { kind: 'codex', binaryPath: '/nonexistent/codex', configHome: '', auth: 'signIn' },
+    const listed = await host.send({ requestId: 'pl-1', method: 'providers.list', params: {} })
+    expect((listed as { result: ProvidersList }).result.providers.map((p) => [p.kind, p.name, p.binaryPath, p.configHome, p.auth])).toEqual([
+      ['claude', 'Claude Code', '/nonexistent/claude', '', 'signIn'],
+      ['codex', 'Codex', '/nonexistent/codex', '', 'signIn'],
     ])
+    // The bootstrap read each kind's account through a driver it then stopped.
+    expect(host.built.map((s) => s.kind).sort()).toEqual(['claude', 'codex'])
+    expect([...host.events].sort()).toEqual(['stop claude', 'stop codex'])
+
+    // Fact extraction is a structured Task: with both kinds, it runs on Codex.
+    await host.send({ requestId: 'fx-0', method: 'facts.extract', params: { cvText: 'Ada Lovelace, ada@example.com' } })
+    expect(host.built.slice(2)).toEqual([{ kind: 'codex', binaryPath: '/nonexistent/codex', configHome: '', auth: 'signIn' }])
+
     host.input.end()
     await vi.waitFor(() => expect(host.exit).toHaveBeenCalledWith(0))
-    expect(host.events.slice(0, 2).sort()).toEqual(['stop claude', 'stop codex'])
-    expect(host.events[2]).toBe('exit 0')
+    expect(host.events.slice(2)).toEqual(['stop codex', 'exit 0'])
   })
 
   it('answers an AI call through its drivers, and a Self-check from their account readings', async () => {

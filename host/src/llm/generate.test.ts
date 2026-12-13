@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { aiOn, scriptedProvider } from '../testing/fakeAi.js'
 import { aiAnswering } from '../testing/stubDriver.js'
-import { resolveModels } from './models.js'
 import { SAVED_ANSWERS_MAX, buildGenerationPrompt, buildProfileSummary, sanitizeDraft, runGeneration, savedAnswerLines } from './generate.js'
 
 const input = {
@@ -140,7 +139,7 @@ describe('sanitizeDraft', () => {
 describe('runGeneration', () => {
   it('returns the sanitized draft, with no gap when the writer named none', async () => {
     const provider = scriptedProvider({ tasks: { generate: { reply: { draft: 'I ship payments infra — reliably.', missing: null } } } })
-    await expect(runGeneration(aiOn(provider, { models: resolveModels({ generate: 'claude-opus-5' }) }), input)).resolves.toEqual({ draft: 'I ship payments infra, reliably.', missing: null, model: 'claude-opus-5' })
+    await expect(runGeneration(aiOn(provider, { models: { generate: 'claude-opus-5' } }), input)).resolves.toEqual({ draft: 'I ship payments infra, reliably.', missing: null, model: 'claude-opus-5' })
   })
 
   it('returns the gap the writer named, as one line', async () => {
@@ -154,7 +153,7 @@ describe('runGeneration', () => {
 
   it('propagates a writer failure to the caller rather than inventing a draft', async () => {
     const provider = scriptedProvider({ tasks: { generate: { error: 'process', message: 'boom' } } })
-    await expect(runGeneration(aiOn(provider, { models: resolveModels({ generate: 'claude-opus-5' }) }), input)).rejects.toThrow('boom')
+    await expect(runGeneration(aiOn(provider, { models: { generate: 'claude-opus-5' } }), input)).rejects.toThrow('boom')
   })
 })
 

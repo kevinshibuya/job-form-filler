@@ -258,6 +258,52 @@ describe('openDb migrations', () => {
     db.close()
   })
 
+  it('opens a database from before Providers with its rows kept, no Provider and no bootstrap marker, and the new table takes a Provider', () => {
+    const path = tempDbPath()
+    // The shape the Native host left before ticket #127: every migration up
+    // to the Session records, with rows in it.
+    const before = openDb(path, MIGRATIONS.slice(0, 9))
+    expect(version(before)).toBe(9)
+    setProfile(before, { email: 'ada@example.com', firstName: 'Ada' })
+    markApplied(before, { url: 'https://jobs.example.com/6', company: 'Acme', jobTitle: 'Analyst', channel: 'form', proseAnswers: [] })
+    before.prepare(
+      `INSERT INTO sessions (id, started_at, url, canonical_url, title, company, ats, channel)
+       VALUES ('s-1', '2026-12-01T09:30:00.000Z', 'https://jobs.example.com/6', 'jobs.example.com/6', 'Analyst', 'Acme', 'generic', 'form')`,
+    ).run()
+    const tables = ['profile', 'applied_jobs', 'sessions', 'request_log']
+    const rowsBefore = tables.map((t) => before.prepare(`SELECT * FROM ${t} ORDER BY rowid`).all())
+    before.close()
+
+    const db = openDb(path)
+    expect(version(db)).toBe(MIGRATIONS.length)
+    expect(version(db)).toBeGreaterThan(9)
+    expect(tables.map((t) => db.prepare(`SELECT * FROM ${t} ORDER BY rowid`).all())).toEqual(rowsBefore)
+    expect(db.prepare('SELECT COUNT(*) AS n FROM providers').get()).toEqual({ n: 0 })
+    expect(db.prepare('SELECT COUNT(*) AS n FROM providers_bootstrap').get()).toEqual({ n: 0 })
+    db.prepare(
+      `INSERT INTO providers (kind, name, binary_path, config_home, auth, created_at)
+       VALUES ('codex', 'Codex', '/usr/local/bin/codex', '', 'signIn', '2026-12-12T09:00:00.000Z')`,
+    ).run()
+    expect(db.prepare('SELECT id, kind, name, config_home AS configHome, auth FROM providers').all())
+      .toEqual([{ id: 1, kind: 'codex', name: 'Codex', configHome: '', auth: 'signIn' }])
+    db.close()
+  })
+
+  it('refuses a Provider of a kind or an auth it does not know, and never gives a removed Provider\'s id to another', () => {
+    const db = openDb(':memory:')
+    const insert = (patch: Record<string, unknown>): number => Number(db.prepare(
+      `INSERT INTO providers (kind, name, binary_path, config_home, auth, created_at)
+       VALUES (@kind, 'P', '/bin/p', '', @auth, '2026-12-12T09:00:00.000Z')`,
+    ).run({ kind: 'claude', auth: 'signIn', ...patch }).lastInsertRowid)
+    expect(() => insert({ kind: 'gemini' })).toThrow(/CHECK/)
+    expect(() => insert({ auth: 'password' })).toThrow(/CHECK/)
+    expect(insert({ auth: 'apiKey' })).toBe(1)
+    const second = insert({})
+    db.prepare('DELETE FROM providers WHERE id = ?').run(second)
+    expect(insert({ kind: 'codex' })).toBe(second + 1)
+    db.close()
+  })
+
   it('refuses a Session record with a channel or an end it does not know, or an end with no time', () => {
     const db = openDb(':memory:')
     const insert = (patch: Record<string, unknown>): unknown => db.prepare(

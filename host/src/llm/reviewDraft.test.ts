@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { aiOn, scriptedProvider, type FakeEntry } from '../testing/fakeAi.js'
 import { aiAnswering } from '../testing/stubDriver.js'
-import { resolveModels } from './models.js'
 import type { GenerationInput } from './generate.js'
 import { buildReviewPrompt, reviewDraft } from './reviewDraft.js'
 
@@ -75,7 +74,7 @@ describe('buildReviewPrompt', () => {
 })
 
 describe('reviewDraft', () => {
-  const MODELS = resolveModels({ reviewDraft: 'gpt-5.6-sol' })
+  const MODELS = { reviewDraft: 'gpt-5.6-sol' }
   const checkerAnswering = (entry: FakeEntry) => aiOn(scriptedProvider({ tasks: { reviewDraft: entry } }), { models: MODELS })
 
   it('returns the reviewer draft and the sentences it flagged', async () => {

@@ -6,7 +6,7 @@ import { FIELD_KEYS } from '@jff/shared'
 import { createFakeProvider, type FakeProvider, type FakeScript } from '../../testing/jffFakeMail/provider.mjs'
 import { createAiCaller, type AiCaller } from '../ai/aiCaller.js'
 import type { TaskReply } from '../ai/replySchemas.js'
-import { resolveModels, type ResolvedModels } from '../llm/models.js'
+import { everyTaskOn, type TaskModels } from './route.js'
 
 export type { FakeEntry, FakeOutcome, FakeProvider, FakeScript } from '../../testing/jffFakeMail/provider.mjs'
 export { createGate } from '../../testing/jffFakeMail/provider.mjs'
@@ -16,15 +16,11 @@ export function scriptedProvider(script: FakeScript = {}): FakeProvider {
   return createFakeProvider(script, { onUncovered: (message) => { expect.soft(null, message).toBeTruthy() } })
 }
 
-/** The AI caller a request test hands the handlers: every kind of Provider is
- *  the fake, on the model table (the defaults unless given), with a retry
- *  wait that does not sleep. */
-export function aiOn(provider: FakeProvider, opts: { models?: ResolvedModels } = {}): AiCaller {
-  return createAiCaller({
-    drivers: { claude: provider, codex: provider },
-    models: opts.models ?? resolveModels({}),
-    sleep: async () => {},
-  })
+/** The AI caller a request test hands the handlers: every Task runs on the
+ *  fake, on the model its default names with both kinds of Provider present
+ *  unless the test names another, with a retry wait that does not sleep. */
+export function aiOn(provider: FakeProvider, opts: { models?: TaskModels } = {}): AiCaller {
+  return createAiCaller({ route: everyTaskOn(provider, opts.models), sleep: async () => {} })
 }
 
 type MappingEntry = TaskReply<'mapping'>['entries'][number]

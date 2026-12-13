@@ -6,7 +6,7 @@
 import type { Task } from '@jff/shared'
 import { createAiCaller, type AiCaller } from '../ai/aiCaller.js'
 import { UNKNOWN_USAGE, readLimitsSafely, type ProviderDriver, type RunRequest } from '../ai/driver.js'
-import { resolveModels } from '../llm/models.js'
+import { everyTaskOn } from './route.js'
 
 /** The reply the stub answers: one for every call, or one per call of the request. */
 export type StubReply = { reply: unknown } | ((req: RunRequest) => unknown)
@@ -36,6 +36,6 @@ export function stubDriver(answer: StubReply): StubDriver {
  *  or, given a function, what it returns for each request. */
 export function aiAnswering(reply: unknown): { ai: AiCaller; driver: StubDriver; tasks: () => Task[] } {
   const driver = stubDriver(typeof reply === 'function' ? reply as (req: RunRequest) => unknown : { reply })
-  const ai = createAiCaller({ drivers: { claude: driver, codex: driver }, models: resolveModels({}), sleep: async () => {} })
+  const ai = createAiCaller({ route: everyTaskOn(driver), sleep: async () => {} })
   return { ai, driver, tasks: () => driver.calls.map((c) => c.task) }
 }

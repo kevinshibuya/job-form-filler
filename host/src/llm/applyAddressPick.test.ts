@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { aiOn, scriptedProvider } from '../testing/fakeAi.js'
 import { aiAnswering } from '../testing/stubDriver.js'
-import { resolveModels } from './models.js'
 import type { ApplyAddressCandidate } from '@jff/shared'
 import { buildApplyAddressPickPrompt, runApplyAddressPick, validateApplyAddressPick, type ApplyAddressPickInput } from './applyAddressPick.js'
 
@@ -125,23 +124,23 @@ describe('an Apply address pick reply that does not fit its schema answers none'
 describe('runApplyAddressPick', () => {
   it('sends the prompt under the given model and answers the position', async () => {
     const provider = providerReplying({ position: 1 })
-    expect(await runApplyAddressPick(aiOn(provider, { models: resolveModels({ applyAddressPick: 'gpt-6.1-sol' }) }), input)).toBe(1)
+    expect(await runApplyAddressPick(aiOn(provider, { models: { applyAddressPick: 'gpt-6.1-sol' } }), input)).toBe(1)
     expect(provider.calls).toHaveLength(1)
     expect(provider.calls[0]).toMatchObject({ task: 'applyAddressPick', model: 'gpt-6.1-sol' })
   })
 
   it('answers none for a position outside the list', async () => {
-    expect(await runApplyAddressPick(aiOn(providerReplying({ position: 2 }), { models: resolveModels({ applyAddressPick: 'm' }) }), input)).toBeNull()
+    expect(await runApplyAddressPick(aiOn(providerReplying({ position: 2 }), { models: { applyAddressPick: 'm' } }), input)).toBeNull()
   })
 
   it('asks nothing when there is no candidate', async () => {
     const provider = providerReplying({ position: 0 })
-    expect(await runApplyAddressPick(aiOn(provider, { models: resolveModels({ applyAddressPick: 'm' }) }), { ...input, candidates: [] })).toBeNull()
+    expect(await runApplyAddressPick(aiOn(provider, { models: { applyAddressPick: 'm' } }), { ...input, candidates: [] })).toBeNull()
     expect(provider.calls).toEqual([])
   })
 
   it('lets a failed call through, so the caller can say the pick failed', async () => {
     const provider = scriptedProvider({ tasks: { applyAddressPick: { error: 'process', message: 'boom' } } })
-    await expect(runApplyAddressPick(aiOn(provider, { models: resolveModels({ applyAddressPick: 'm' }) }), input)).rejects.toThrow('boom')
+    await expect(runApplyAddressPick(aiOn(provider, { models: { applyAddressPick: 'm' } }), input)).rejects.toThrow('boom')
   })
 })
