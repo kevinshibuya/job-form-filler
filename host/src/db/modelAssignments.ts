@@ -1,5 +1,5 @@
 import type Database from 'better-sqlite3'
-import { TASKS, isTask, type Task } from '@jff/shared'
+import { TASKS, type Task } from '@jff/shared'
 
 /*
  * Model assignments (spec #120, ticket #129): only what the user chose. A
@@ -25,12 +25,6 @@ const toAssignment = (r: RawAssignment): StoredAssignment =>
 export function getAssignment(db: Database.Database, task: Task): StoredAssignment | null {
   const r = db.prepare('SELECT task, provider_id, model, effort FROM model_assignments WHERE task = ?').get(task) as RawAssignment | undefined
   return r === undefined ? null : toAssignment(r)
-}
-
-/** Every stored assignment of a Task this version knows. */
-export function listAssignments(db: Database.Database): StoredAssignment[] {
-  return (db.prepare('SELECT task, provider_id, model, effort FROM model_assignments ORDER BY task').all() as RawAssignment[])
-    .filter((r) => isTask(r.task)).map(toAssignment)
 }
 
 /** Stores the Task's assignment in place of any it had. The Provider must
