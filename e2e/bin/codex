@@ -20,6 +20,14 @@
 //   JFF_FAKE_CODEX_ADDRESS=<text>    (ok mode) the Apply address pick answers the
 //                                    position of the first address containing
 //                                    <text>, case ignored; unset, it finds none.
+//   JFF_FAKE_CODEX_FACT_PICK=<json>  (ok mode) the Fact pick answers from
+//                                    {"option": <text>, "passage": <text>}: the
+//                                    position of the first Option containing
+//                                    <option>, case ignored, resting on <passage>
+//                                    quoted from the Resume. Unset, or no Option
+//                                    matches, it points at none.
+//   JFF_FAKE_CODEX_FACT_PICK_LOG=<path> append one line to <path> per Fact pick
+//                                    prompt, so a test can count them.
 // Deliberately written to parse identically as CommonJS or ESM: the file has no
 // extension, so Node picks the goal symbol itself and this must not care. That
 // rules out `require` and a top-level `return`.
@@ -33,7 +41,7 @@ const claudeMode = process.env.JFF_FAKE_CLAUDE_MODE ?? 'ok'
 
 // Set by body() when the prompt fell through to the mapping branch.
 let isMapping = false
-// Set by body() to the log file an Option pick is recorded in, if any.
+// Set by body() to the log file an Option pick or a Fact pick is recorded in, if any.
 let pickLogged = ''
 
 const body = () => {
@@ -74,6 +82,26 @@ const body = () => {
       if (m[2].toLowerCase().includes(wanted)) return { position: Number(m[1]) }
     }
     return { position: null }
+  }
+
+  // The Fact pick (spec #146, ADR 0015): the canned model points at the first
+  // Option containing JFF_FAKE_CODEX_FACT_PICK's option and rests the pick on
+  // its passage, named as a Resume passage. The Native host checks the passage
+  // against what it sent; the stand-in checks nothing. It sits before the
+  // Mapping fall-through, apart from the Option pick by its opening line.
+  if (/You point at the option of a job-application question that the candidate's stored facts support/.test(prompt)) {
+    const log = process.env.JFF_FAKE_CODEX_FACT_PICK_LOG ?? ''
+    if (log !== '') pickLogged = log
+    const raw = process.env.JFF_FAKE_CODEX_FACT_PICK ?? ''
+    if (raw === '') return { picks: [] }
+    const { option, passage } = JSON.parse(raw)
+    const wanted = String(option).toLowerCase()
+    for (const m of prompt.matchAll(/^- position=(\d+) <option>([^\n]*)<\/option>$/gm)) {
+      if (m[2].toLowerCase().includes(wanted)) {
+        return { picks: [{ position: Number(m[1]), basis: [{ source: 'resume', passage: String(passage) }] }] }
+      }
+    }
+    return { picks: [] }
   }
 
   // Facts extraction: the closed key set, empty is valid.
