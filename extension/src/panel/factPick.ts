@@ -117,13 +117,32 @@ export async function requestFactPick(port: HostPort | null | undefined, req: Fa
 }
 
 /**
+ * Whether an outcome makes its row tried (ticket #152): the AI answered for it,
+ * or the tool found it cannot ask. A failed request or a failed read does not,
+ * so the row runs again once the problem clears.
+ */
+export function triesRow(outcome: FactPickOutcome): boolean {
+  return outcome.kind !== 'failed' && outcome.kind !== 'read_failed'
+}
+
+/**
  * A pick's outcome on the row it was asked for, under the Option pick's
  * guards: same Scan, still Needs input, not filled, and the row's edit as the
  * click found it. A pick makes the row Proposed with the Option's wording and
  * its Basis; it replaces the edit the click was made over. Every other
- * outcome leaves the row Needs input with its own reason.
+ * outcome leaves the row Needs input with its own reason. An outcome that
+ * lands and tries the row joins the row to the Session's tried Fact pick rows.
  */
-export function landFactPick<S extends { epoch: number; resolutions: Resolution[]; edits: Record<string, string>; filledRefs: string[] }>(
+export function landFactPick<S extends { epoch: number; resolutions: Resolution[]; edits: Record<string, string>; filledRefs: string[]; factPickTriedRefs: string[] }>(
+  s: S, req: FactPickRequest, outcome: FactPickOutcome,
+): S {
+  const landed = landOutcome(s, req, outcome)
+  if (landed === s || !triesRow(outcome)) return landed
+  const ref = refOf(req.handle)
+  return landed.factPickTriedRefs.includes(ref) ? landed : { ...landed, factPickTriedRefs: [...landed.factPickTriedRefs, ref] }
+}
+
+function landOutcome<S extends { epoch: number; resolutions: Resolution[]; edits: Record<string, string>; filledRefs: string[] }>(
   s: S, req: FactPickRequest, outcome: FactPickOutcome,
 ): S {
   if (s.epoch !== req.handle.epoch) return s
