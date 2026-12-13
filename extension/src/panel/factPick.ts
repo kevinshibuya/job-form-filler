@@ -1,6 +1,6 @@
 import {
-  ACCOMMODATION_REASON, FACT_PICK_MAX_OPTIONS, FactPickResultSchema, asksAboutAccommodation,
-  type BasisItem, type FieldHandle, type HostErrorKind, type Resolution, type WidgetKind,
+  ACCOMMODATION_REASON, FACT_PICK_MAX_OPTIONS, FactPickResultSchema, OPTIONS_READ, asksAboutAccommodation,
+  type BasisItem, type FieldHandle, type FillReport, type HostErrorKind, type Resolution, type WidgetKind,
 } from '@jff/shared'
 import { refOf, type Row } from './group'
 import type { HostPort } from './port'
@@ -20,22 +20,24 @@ export const FACT_PICK_UNCHECKED = 'fact-pick-unchecked'
 export const FACT_PICK_FAILED = 'fact-pick-failed'
 /** More Options than a prompt holds: no request was made. */
 export const FACT_PICK_TOO_MANY = 'fact-pick-too-many'
+/** The click's read of a dropdown reported no Options: no request was made (ticket #151). */
+export const FACT_PICK_NO_OPTIONS = 'fact-pick-no-options'
 
 /** The Controls that take one Option. A checkbox group takes a set, and a lone checkbox is a Consent checkbox. */
 const SINGLE_CHOICE: ReadonlySet<WidgetKind> = new Set(['select', 'combobox', 'radiogroup', 'choice'])
 
 /**
  * Whether a row offers "Pick with AI": a Needs input single-choice Control
- * whose Options are known, whose Field no Known key, no Saved answer and no
- * identified stored Value answers, with a question to read, and not a
- * question about accommodation needs by its wording (the rule Generation's
- * offer reads). Whether the row belongs to this tab's form is the caller's.
+ * whose Field no Known key, no Saved answer and no identified stored Value
+ * answers, with a question to read, and not a question about accommodation
+ * needs by its wording (the rule Generation's offer reads). Its Options need
+ * not be known: a dropdown a Scan left unread is read on the click (ticket
+ * #151, ADR 0009). Whether the row belongs to this tab's form is the caller's.
  */
 export function offersFactPick(row: Pick<Row, 'field' | 'resolution'>): boolean {
   const { field, resolution } = row
   return resolution.tier === 'needs_input'
     && SINGLE_CHOICE.has(field.kind)
-    && field.options.length > 0
     && resolution.key === null
     && resolution.answerId === null
     && resolution.source !== 'saved_answer' && resolution.source !== 'llm_reuse'
@@ -62,6 +64,24 @@ export type FactPickOutcome =
   | { kind: 'unchecked' }
   | { kind: 'failed'; error?: { kind: HostErrorKind; message: string } }
   | { kind: 'too_many' }
+  /** The click's read reported no Options. */
+  | { kind: 'no_options' }
+  /** The click's read failed on the page, with the page's reason. */
+  | { kind: 'read_failed'; reason: string }
+
+/** What the page answered a read of one Field: its Options, or the page's reason it could not read them. */
+export type FieldRead = { ok: true; options: string[] } | { ok: false; reason: string }
+
+/**
+ * One Field's read in a Fill report (ticket #34): its Options under
+ * OPTIONS_READ, none when the Control showed none, or any other reason as a
+ * failed read. Null when the report does not mention the Field.
+ */
+export function readOf(report: Pick<FillReport, 'filled' | 'failed'>, handle: FieldHandle): FieldRead | null {
+  const mine = report.failed.find((f) => f.handle.frameId === handle.frameId && f.handle.fid === handle.fid)
+  if (mine === undefined) return null
+  return mine.reason === OPTIONS_READ ? { ok: true, options: mine.options ?? [] } : { ok: false, reason: mine.reason }
+}
 
 /**
  * Ask the Native host for the pick. Never throws: a lost or malformed reply is
@@ -121,8 +141,19 @@ export function landFactPick<S extends { epoch: number; resolutions: Resolution[
   }
   resolutions[at] = outcome.kind === 'none'
     ? { ...rest, reason: FACT_PICK_NONE, ...(outcome.missing === undefined ? {} : { missing: outcome.missing }) }
-    : { ...rest, reason: outcome.kind === 'unchecked' ? FACT_PICK_UNCHECKED : outcome.kind === 'too_many' ? FACT_PICK_TOO_MANY : FACT_PICK_FAILED }
+    : { ...rest, reason: reasonOf(outcome) }
   return { ...s, resolutions }
+}
+
+/** The row's reason for an outcome that leaves it Needs input; a failed read keeps the page's own reason, as a Fill miss does. */
+function reasonOf(outcome: Exclude<FactPickOutcome, { kind: 'picked' | 'none' }>): string {
+  switch (outcome.kind) {
+    case 'unchecked': return FACT_PICK_UNCHECKED
+    case 'too_many': return FACT_PICK_TOO_MANY
+    case 'no_options': return FACT_PICK_NO_OPTIONS
+    case 'read_failed': return outcome.reason
+    case 'failed': return FACT_PICK_FAILED
+  }
 }
 
 /** The Basis the row shows for its current Value: the picked Option's, while the Value is that Option. */

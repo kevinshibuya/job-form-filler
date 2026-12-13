@@ -9,8 +9,8 @@ import { field, installHeldMappingHost, rowOf, status } from './testing/heldMapp
  * Where "Pick with AI" is offered, at the panel seam (spec #146, ticket #149):
  * the App renders against a fake Native host whose first Resolution step
  * decides every Field. The button shows on a Needs input single-choice Control
- * whose Options are known and which nothing stored answers, and a click, never
- * a Scan, sends one `fact.pick` request.
+ * which nothing stored answers, whether or not the Scan read its Options
+ * (ticket #151), and a click, never a Scan, sends one `fact.pick` request.
  */
 
 const RADIO = 'Have you worked with TypeScript?'
@@ -75,9 +75,15 @@ describe('where "Pick with AI" is offered', () => {
     expect(pickIn(SELECT)).not.toBeNull()
   })
 
+  it('shows on a Needs input dropdown whose Options the Scan left unknown', async () => {
+    await mountScanned()
+    expect(rowOf(DROPDOWN)?.getAttribute('data-jff-tier')).toBe('needs_input')
+    expect(pickIn(DROPDOWN)).not.toBeNull()
+  })
+
   it('is absent from every row the rule leaves out', async () => {
     await mountScanned()
-    for (const label of [KEYED, SAVED, IDENTIFIED, ACCOMMODATION, DEMOGRAPHIC, CONSENT, TEXT, GROUP, DROPDOWN, PROPOSED]) {
+    for (const label of [KEYED, SAVED, IDENTIFIED, ACCOMMODATION, DEMOGRAPHIC, CONSENT, TEXT, GROUP, PROPOSED]) {
       expect(rowOf(label), label).toBeDefined()
       expect(pickIn(label), label).toBeNull()
     }
@@ -106,6 +112,9 @@ describe('what a click sends', () => {
     await settle()
     expect(host.factPicks).toEqual([])
     expect(host.methods).not.toContain('fact.pick')
+    // No dropdown is opened for a Fact pick before its click: the one read
+    // is the identified stored Value's (ticket #34).
+    expect(host.reads).toEqual([4])
   })
 
   it('sends one request with the question, the help text, the Scan\'s Options, a single choice and the Resume text', async () => {

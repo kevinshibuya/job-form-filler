@@ -4,7 +4,7 @@ import { AboutMeSchema, AppliedTextsSchema, base64ByteLength, CapturedPageSchema
 import { BANNER_BASE, BANNER_BAD, SelfCheckBanner } from './Banner'
 import { FieldRow, WaitingRow } from './FieldRow'
 import { offersGeneration } from './generationOffer'
-import { landFactPick, offersFactPick, requestFactPick, type FactPickOutcome, type FactPickRequest } from './factPick'
+import { landFactPick, offersFactPick, readOf, requestFactPick, type FactPickOutcome, type FactPickRequest, type FieldRead } from './factPick'
 import { buildRows, refOf, type Row } from './group'
 import { captureFrame, captureRequest, heldValues } from './capture'
 import { createHostPort, ERROR_COPY, hostErrorText, type HostPort } from './port'
@@ -1487,6 +1487,23 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
     }
   }
 
+  /**
+   * Read one Field's Options on the page (ticket #34's Fill entry with no
+   * Value): a dropdown is opened, read and closed, and nothing is committed.
+   * THROWS when the relay or the frame refused the message, or the report
+   * does not mention the Field.
+   */
+  const readField = async (target: number, row: Row): Promise<FieldRead> => {
+    const { replies } = await sendToTab(target, row.field.frameId, {
+      type: 'JFF_FILL', epoch: row.field.epoch, fills: [{ handle: row.resolution.handle }],
+    })
+    const p = replies[0]?.payload as { ok?: boolean; error?: string; fill?: FillReport } | undefined
+    if (p?.ok !== true) throw new Error(p?.error ?? 'the page rejected the read')
+    const read = p.fill === undefined ? null : readOf(p.fill, row.resolution.handle)
+    if (read === null) throw new Error('read unreported')
+    return read
+  }
+
   /** The Options a Fill read on a hit join the Field as well. */
   const readOn = (s: Session, row: Row, hit: Extract<PageFill, { ok: true }>): EnumField[] =>
     withReadOptions(s.fields, { filled: [{ handle: row.resolution.handle, options: hit.options }], failed: [] })
@@ -1689,8 +1706,10 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
    * One Fact pick for one row (spec #146), on the user's click: the question,
    * its help text, the Options the row knows and the Resume text go to the
    * Native host, and the outcome lands on the row under the Option pick's
-   * guards. A list over the limit makes no request. A host error raises the
-   * banner a failed Draft raises.
+   * guards. A dropdown whose Options are not known yet is read first, and the
+   * Options the read reports join the Field as a Fill miss's do (ticket #151).
+   * An empty read, a failed read and a list over the limit make no request.
+   * A host error raises the banner a failed Draft raises.
    */
   const factPickOne = async (ref: string): Promise<void> => {
     const row = main.find((r) => r.ref === ref && offersFactPick(r))  // foreign rows never pick
@@ -1707,6 +1726,22 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
     }
     setFactPickingRefs((s) => new Set(s).add(ref))
     try {
+      if (req.options.length === 0) {
+        let read: FieldRead
+        try {
+          read = await readField(sc.target, row)
+        } catch (e) {
+          if (inScope(sc)) setScanStatus({ kind: 'action_failed', reason: `Pick with AI failed: ${e instanceof Error ? e.message : String(e)}` })
+          return
+        }
+        if (!alive(sc)) return
+        if (!read.ok) { await landFactPickOn(sc, req, { kind: 'read_failed', reason: read.reason }); return }
+        if (read.options.length === 0) { await landFactPickOn(sc, req, { kind: 'no_options' }); return }
+        await applyToSession(sc.target, sc.gen, (s) => ({
+          ...s, fields: withReadOptions(s.fields, { filled: [], failed: [{ handle: row.resolution.handle, options: read.options }] }),
+        }))
+        req.options = read.options
+      }
       const outcome = await requestFactPick(portRef.current, req)
       if (!alive(sc)) return
       if (outcome.kind === 'failed' && outcome.error !== undefined) setHostError(hostErrorText(outcome.error))

@@ -2,7 +2,7 @@ import type { BasisItem, EnumField, FieldKey, ResolutionTier, ValueType } from '
 import { ACCOMMODATION_REASON, VALUE_TYPE_OF, asksAboutAccommodation, norm, storedValue, yesNoOf } from '@jff/shared'
 import { CheckboxGroupEditor, ConsentTick } from './CheckboxGroupRow'
 import { offersGeneration } from './generationOffer'
-import { FACT_PICK, FACT_PICK_FAILED, FACT_PICK_NONE, FACT_PICK_TOO_MANY, FACT_PICK_UNCHECKED, basisShown, offersFactPick } from './factPick'
+import { FACT_PICK, FACT_PICK_FAILED, FACT_PICK_NO_OPTIONS, FACT_PICK_NONE, FACT_PICK_TOO_MANY, FACT_PICK_UNCHECKED, basisShown, offersFactPick } from './factPick'
 import { factLabel } from './factLabels'
 import { SOURCE_BADGE, type Row } from './group'
 import { scoreResumeField } from './resumeTarget'
@@ -57,6 +57,7 @@ export const REASON_HINT: Record<string, string> = {
   [FACT_PICK_UNCHECKED]: 'The AI\'s pick could not be checked against what you stored. Pick one.',
   [FACT_PICK_FAILED]: 'The AI pick failed. Pick one.',
   [FACT_PICK_TOO_MANY]: 'Too many options to pick from.',
+  [FACT_PICK_NO_OPTIONS]: 'This dropdown showed no options to pick from.',
 }
 
 /**

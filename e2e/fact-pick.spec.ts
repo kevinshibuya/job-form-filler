@@ -5,15 +5,18 @@ import { startFixtureServer } from './static-server'
 import { startHost, type HostChild } from './hostBridge'
 
 /**
- * The Fact pick in a real Chrome (spec #146, ticket #150): the unpacked
- * extension, the real Native host and the fake CLIs, on a hand-written form
- * whose one question is a yes/no radio group about the applicant. The
+ * The Fact pick in a real Chrome (spec #146, tickets #150 and #151): the
+ * unpacked extension, the real Native host and the fake CLIs, on a
+ * hand-written form with two questions about the applicant: a yes/no radio
+ * group, and a dropdown that builds its Options only when it is opened. The
  * stand-in model answers the Fact pick from the passage the test gives it; the
  * Native host's own Basis check decides whether that passage reaches the row.
  */
 
 const FORM = 'fact-pick-form.html'
 const LABEL = 'Have you worked with TypeScript in production?'
+/** The dropdown's question: the Scan sees it with no Options. */
+const DROPDOWN = 'Which of these best describes your backend work?'
 /** The Resume line the stand-in model quotes in the first test. */
 const PASSAGE = 'Built the analytical engine compiler in TypeScript and ran it in production.'
 /** A passage no seeded source holds. */
@@ -127,6 +130,48 @@ test('a pick whose passage is in no source is not proposed', async () => {
     await expect(row.locator('[data-jff-editor="segmented"] button[aria-pressed="true"]')).toHaveCount(0)
     await expect(row.getByRole('button', { name: 'Pick with AI' })).toBeVisible()
     await nothingSelected(target)
+    expect(ext.consoleErrors).toEqual([])
+  } finally {
+    await ext.close()
+    await host.stop()
+    await fixtures.stop()
+  }
+})
+
+test('a dropdown that loads its Options on open is read on the click, and Accept commits the Option', async () => {
+  const fixtures = await startFixtureServer()
+  const host = await startHost({ factPick: { option: 'TypeScript', passage: PASSAGE } })
+  const ext = await launchWithExtension()
+  try {
+    const { target, panel } = await scanned(ext, host, fixtures.origin)
+    const row = panel.locator('[data-jff-rows] li', { hasText: DROPDOWN })
+    const dropdown = target.locator('#backend')
+
+    // After the Scan: Needs input with the button, the menu never opened, and nothing was asked.
+    await expect(row).toHaveAttribute('data-jff-tier', 'needs_input')
+    const pickButton = row.getByRole('button', { name: 'Pick with AI' })
+    await expect(pickButton).toBeVisible()
+    await expect(dropdown).toHaveAttribute('data-opens', '0')
+    expect(host.factPicks()).toBe(0)
+
+    // The click opens the menu to read it, then asks. The pick is Proposed
+    // with its Basis, and the read committed nothing on the page.
+    await pickButton.click()
+    await expect(row).toHaveAttribute('data-jff-tier', 'proposed', { timeout: 60_000 })
+    expect(host.factPicks()).toBe(1)
+    await expect(dropdown).toHaveAttribute('data-opens', '1')
+    await expect(row.locator('[data-jff-editor="picker"]')).toHaveValue('Mostly TypeScript')
+    await expect(row.locator('datalist option')).toHaveCount(3)
+    await expect(row).toContainText(PROPOSED_LINE)
+    await expect(row.locator('[data-jff-basis] li')).toHaveText([`From your Resume: "${PASSAGE}"`])
+    await expect(target.locator('#backend-menu')).toHaveCount(0)
+    await expect(dropdown).toHaveValue('')
+
+    // Accept commits that Option on the page.
+    await row.getByRole('button', { name: 'Accept' }).click()
+    await expect(dropdown).toHaveValue('Mostly TypeScript', { timeout: 30_000 })
+    await expect(target.locator('#backend-menu')).toHaveCount(0)
+    expect(host.picks()).toBe(0)
     expect(ext.consoleErrors).toEqual([])
   } finally {
     await ext.close()

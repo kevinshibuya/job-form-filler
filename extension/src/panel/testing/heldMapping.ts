@@ -91,6 +91,9 @@ export interface HeldMappingHost {
   reads: number[]
   /** fid → the reason the page refuses a fill of that Field with. */
   refuse: Record<number, string>
+  /** fid → the reason a read of that Field fails with, such as a menu another
+   *  Control left open. Such a read reports no Options. */
+  refuseRead: Record<number, string>
   /** fid → the Options that Field's Control offers once a Fill opens it. A
    *  fill of such a Field takes the one Option equal to the value or to one of
    *  its candidate words, in the page's wording, and misses as
@@ -184,7 +187,7 @@ export function installHeldMappingHost(): HeldMappingHost {
     Object.assign(host, {
       fields: [], firstValues: {}, firstCandidates: {}, firstPatch: {}, firstNeedsInput: [], nothingPending: false, holdFirst: false,
       mappingFor: (fs: EnumField[]) => fs.map((f) => resolution(f, {})),
-      held: [], firstRequests: [], firstCompanies: [], frameUrl: 'https://jobs.example.com/apply', mappingCount: 0, page: {}, fills: [], sent: [], reads: [], refuse: {}, offers: {}, snapshot: null, scans: 0, storage: {},
+      held: [], firstRequests: [], firstCompanies: [], frameUrl: 'https://jobs.example.com/apply', mappingCount: 0, page: {}, fills: [], sent: [], reads: [], refuse: {}, refuseRead: {}, offers: {}, snapshot: null, scans: 0, storage: {},
       picks: [], pick: () => ({ position: null }), learned: [], factPicks: [], factPick: () => ({ outcome: 'none' }),
       addresses: [], addressPicks: [], addressPick: () => ({ position: null }), emailDrafts: [], emailDraft: draftReply, otherFrames: [], methods: [], jobText: { text: '', selector: null, source: 'none' }, pickText: null, holdScan: false,
       appliedChecks: [], appliedCheck: () => ({ applied: null, appliedByAddress: null }),
@@ -410,7 +413,11 @@ function fakeChrome(host: HeldMappingHost): unknown {
             const offered = host.offers[f.handle.fid]
             const options = offered === undefined ? {} : { options: offered }
             // A read: the Options, and nothing on the page changes.
-            if (f.value === undefined) { failed.push({ handle: f.handle, reason: OPTIONS_READ, ...options }); continue }
+            if (f.value === undefined) {
+              const refused = host.refuseRead[f.handle.fid]
+              failed.push(refused === undefined ? { handle: f.handle, reason: OPTIONS_READ, ...options } : { handle: f.handle, reason: refused })
+              continue
+            }
             const words = [f.value, ...(f.candidates ?? [])].map(norm)
             const option = offered?.find((o) => words.includes(norm(o)))
             const reason = host.refuse[f.handle.fid] ?? (offered !== undefined && option === undefined ? 'no-matching-option' : null)
