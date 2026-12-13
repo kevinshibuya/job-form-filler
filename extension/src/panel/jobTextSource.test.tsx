@@ -174,7 +174,12 @@ describe('the job text source line', () => {
       chrome.tabs.get = async () => tab
       host.frameUrl = APPLY
       fetch = vi.fn<FetchLike>(async () => new Response(postingFixtureHtml('lever-posting'), { status: 200 }))
-      readPage = (selector, rejected) => readJobText(document, selector, postingReaderFor(APPLY, fetch), [], rejected)
+      // The apply page is a document of its own, an application form with no
+      // posting text on it, so what the Side panel itself shows is never read
+      // as the page's text.
+      const page = document.implementation.createHTMLDocument('Apply')
+      page.body.innerHTML = '<form><label>Email <input name="email"></label><label>Resume <input type="file" name="resume"></label></form>'
+      readPage = (selector, rejected) => readJobText(page, selector, postingReaderFor(APPLY, fetch), [], rejected)
     })
 
     it('the text comes from the posting\'s page and the line reads "the Lever posting page"', async () => {
