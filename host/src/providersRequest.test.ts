@@ -11,6 +11,7 @@ import { openDb } from './db/repos.js'
 import { handleRaw, type HandlerDeps } from './handlers.js'
 import { log } from './log.js'
 import { bootstrapProviders } from './providerBootstrap.js'
+import { GENERATE_REQUEST, addClaude, addCodex, okResult, providerHost } from './testing/providerHost.js'
 
 // The host log is a file under the real home directory: no test writes to it.
 // The bootstrap's lines are read back from the mock.
@@ -237,5 +238,71 @@ describe('the first-start bootstrap', () => {
     expect((await list(a)).providers.map((p) => p.kind)).toEqual(['claude', 'codex'])
     a.close()
     b.close()
+  })
+})
+
+/* ----------------------------------------- model lists and assigned Providers */
+
+describe('a Provider\'s models', () => {
+  const OPUS = { id: 'claude-opus-5-5', displayName: 'Opus 5.5', efforts: ['low', 'medium', 'high', 'max'], defaultEffort: 'high' }
+  const SONNET = { id: 'claude-sonnet-5-5', displayName: 'Sonnet 5.5', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' }
+  const SOL = { id: 'gpt-6.2-sol', displayName: 'GPT-6.2 Sol', efforts: ['minimal', 'low', 'medium', 'high', 'xhigh'], defaultEffort: null }
+
+  it('the model list request returns what the Provider\'s driver lists, with each model\'s efforts, and two Providers each return their own', async () => {
+    const c = addClaude(db)
+    const x = addCodex(db)
+    const host = providerHost(db, { scriptFor: (spec) => ({ models: spec.kind === 'claude' ? [OPUS, SONNET] : [SOL] }) })
+    expect(okResult(await host.send('providers.models', { id: c.id }))).toEqual({ models: [OPUS, SONNET] })
+    expect(okResult(await host.send('providers.models', { id: x.id }))).toEqual({ models: [SOL] })
+    // Read live, through each Provider's own driver.
+    expect(host.driversOf(c).map((b) => b.fake.readings)).toEqual([['models']])
+    expect(host.driversOf(x).map((b) => b.fake.readings)).toEqual([['models']])
+  })
+
+  it('reads the list again at each request, so a model released since is on it', async () => {
+    const c = addClaude(db)
+    let models = [OPUS]
+    const host = providerHost(db, { scriptFor: () => ({ models: () => models }) })
+    expect(okResult(await host.send('providers.models', { id: c.id }))).toEqual({ models: [OPUS] })
+    models = [OPUS, SONNET]
+    expect(okResult(await host.send('providers.models', { id: c.id }))).toEqual({ models: [OPUS, SONNET] })
+  })
+
+  it('refuses a Provider that does not exist', async () => {
+    const host = providerHost(db)
+    expect(await host.send('providers.models', { id: 41 })).toMatchObject({ ok: false, error: { kind: 'bad_request', message: expect.stringContaining('41') } })
+  })
+})
+
+describe('removing a Provider that a Task is assigned to', () => {
+  it('is refused and names both Tasks; after they are reset, the removal succeeds', async () => {
+    const c = addClaude(db)
+    addCodex(db)
+    const host = providerHost(db)
+    okResult(await host.send('assignments.set', { task: 'mapping', providerId: c.id, model: 'claude-sonnet-5-5', effort: null }))
+    okResult(await host.send('assignments.set', { task: 'reviewDraft', providerId: c.id, model: 'claude-sonnet-5-5', effort: 'low' }))
+
+    const refused = await host.send('providers.remove', { id: c.id })
+    expect(refused).toMatchObject({ ok: false, error: { kind: 'bad_request' } })
+    if (!refused.ok) {
+      expect(refused.error.message).toContain('Mapping')
+      expect(refused.error.message).toContain('Draft check')
+    }
+    expect((await list()).providers.map((p) => p.id)).toContain(c.id)
+
+    okResult(await host.send('assignments.reset', { task: 'mapping' }))
+    expect(await host.send('providers.remove', { id: c.id })).toMatchObject({ ok: false, error: { message: expect.not.stringContaining('Mapping') } })
+    okResult(await host.send('assignments.reset', { task: 'reviewDraft' }))
+    expect(okResult(await host.send('providers.remove', { id: c.id }))).toEqual({ removed: c.id })
+    expect((await list()).providers.map((p) => p.kind)).toEqual(['codex'])
+  })
+
+  it('a Provider a Task runs on only by default is removed, and the Task moves to the default of the Providers left', async () => {
+    const c = addClaude(db)
+    const x = addCodex(db)
+    const host = providerHost(db)
+    okResult(await host.send('providers.remove', { id: c.id }))
+    okResult(await host.send('generate', GENERATE_REQUEST))
+    expect(host.callsOn(x)[0]).toEqual(['generate', 'gpt-6.2-sol', null])
   })
 })

@@ -289,6 +289,59 @@ describe('openDb migrations', () => {
     db.close()
   })
 
+  it('opens a database from before Model assignments with its rows kept, no assignment in it, and the new table takes one', () => {
+    const path = tempDbPath()
+    // The shape the Native host left before ticket #129: every migration up
+    // to the Providers, with rows in it.
+    const before = openDb(path, MIGRATIONS.slice(0, 10))
+    expect(version(before)).toBe(10)
+    setProfile(before, { email: 'ada@example.com', firstName: 'Ada' })
+    markApplied(before, { url: 'https://jobs.example.com/7', company: 'Acme', jobTitle: 'Analyst', channel: 'form', proseAnswers: [] })
+    before.prepare(
+      `INSERT INTO sessions (id, started_at, url, canonical_url, title, company, ats, channel)
+       VALUES ('s-1', '2026-12-01T09:30:00.000Z', 'https://jobs.example.com/7', 'jobs.example.com/7', 'Analyst', 'Acme', 'generic', 'form')`,
+    ).run()
+    before.prepare(
+      `INSERT INTO providers (kind, name, binary_path, config_home, auth, created_at)
+       VALUES ('claude', 'Claude Code', '/usr/local/bin/claude', '', 'signIn', '2026-12-12T09:00:00.000Z')`,
+    ).run()
+    before.prepare("INSERT INTO providers_bootstrap (id, at) VALUES (1, '2026-12-12T09:00:00.000Z')").run()
+    const tables = ['profile', 'applied_jobs', 'sessions', 'providers', 'providers_bootstrap', 'request_log']
+    const rowsBefore = tables.map((t) => before.prepare(`SELECT * FROM ${t} ORDER BY rowid`).all())
+    before.close()
+
+    const db = openDb(path)
+    expect(version(db)).toBe(MIGRATIONS.length)
+    expect(version(db)).toBeGreaterThan(10)
+    expect(tables.map((t) => db.prepare(`SELECT * FROM ${t} ORDER BY rowid`).all())).toEqual(rowsBefore)
+    expect(db.prepare('SELECT COUNT(*) AS n FROM model_assignments').get()).toEqual({ n: 0 })
+    db.prepare(
+      `INSERT INTO model_assignments (task, provider_id, model, effort, assigned_at)
+       VALUES ('generate', 1, 'claude-opus-5-5', 'high', '2026-12-12T10:00:00.000Z')`,
+    ).run()
+    expect(db.prepare('SELECT task, provider_id AS providerId, model, effort FROM model_assignments').all())
+      .toEqual([{ task: 'generate', providerId: 1, model: 'claude-opus-5-5', effort: 'high' }])
+    db.close()
+  })
+
+  it('keeps one Model assignment per Task, refuses an empty model and an assignment to a Provider that does not exist, and keeps an assigned Provider from being deleted', () => {
+    const db = openDb(':memory:')
+    db.prepare(
+      `INSERT INTO providers (kind, name, binary_path, config_home, auth, created_at)
+       VALUES ('codex', 'Codex', '/bin/codex', '', 'signIn', '2026-12-12T09:00:00.000Z')`,
+    ).run()
+    const insert = (patch: Record<string, unknown>): unknown => db.prepare(
+      `INSERT INTO model_assignments (task, provider_id, model, effort, assigned_at)
+       VALUES (@task, @providerId, @model, @effort, '2026-12-12T10:00:00.000Z')`,
+    ).run({ task: 'mapping', providerId: 1, model: 'gpt-6.2-sol', effort: null, ...patch })
+    expect(() => insert({ model: '' })).toThrow(/CHECK/)
+    expect(() => insert({ providerId: 9 })).toThrow(/FOREIGN KEY/)
+    expect(() => insert({})).not.toThrow()
+    expect(() => insert({ model: 'gpt-6-luna' })).toThrow(/UNIQUE|PRIMARY/)
+    expect(() => db.prepare('DELETE FROM providers WHERE id = 1').run()).toThrow(/FOREIGN KEY/)
+    db.close()
+  })
+
   it('refuses a Provider of a kind or an auth it does not know, and never gives a removed Provider\'s id to another', () => {
     const db = openDb(':memory:')
     const insert = (patch: Record<string, unknown>): number => Number(db.prepare(

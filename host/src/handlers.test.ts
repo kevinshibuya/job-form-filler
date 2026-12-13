@@ -234,14 +234,20 @@ describe('handleRequest', () => {
     queue('generate', { reply: { draft: 'I do not need any accommodations.', missing: null } })
     queue('reviewDraft', { error: 'timeout', message: 'codex exec exceeded 120000ms' })
     expect(await handleRequest(deps, genReq('gen-w7')))
-      .toEqual({ requestId: 'gen-w7', ok: true, result: { draft: 'I do not need any accommodations.', model: WRITER } })
+      .toEqual({
+        requestId: 'gen-w7', ok: true,
+        result: {
+          draft: 'I do not need any accommodations.', model: WRITER,
+          checkFailure: { kind: 'timeout', message: 'codex exec exceeded 120000ms', task: 'reviewDraft', provider: { id: 2, name: 'Codex' } },
+        },
+      })
   })
 
   it('a Draft check that times out is attempted once, and the Draft ships unchecked', async () => {
     queue('generate', { reply: { draft: 'I would enjoy this role.', missing: null } })
     queue('reviewDraft', { error: 'timeout', message: 'codex exec exceeded 120000ms' })
     expect(await handleRequest(deps, genReq('gen-once')))
-      .toEqual({ requestId: 'gen-once', ok: true, result: { draft: 'I would enjoy this role.', model: WRITER } })
+      .toMatchObject({ requestId: 'gen-once', ok: true, result: { draft: 'I would enjoy this role.', model: WRITER, checkFailure: { kind: 'timeout' } } })
     expect(provider.callsOf('reviewDraft')).toHaveLength(1)
   })
 

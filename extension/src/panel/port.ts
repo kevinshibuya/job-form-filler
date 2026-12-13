@@ -1,4 +1,4 @@
-import type { HostErrorKind, HostRequest, HostResponse, SelfCheck } from '@jff/shared'
+import type { HostError, HostErrorKind, HostRequest, HostResponse, SelfCheck } from '@jff/shared'
 
 /** Compile-time test-seam flag, defined in vite.config.ts (and by vitest). A
  *  release build defines it false, which strips the fake port from the bundle. */
@@ -6,9 +6,11 @@ declare const __JFF_TEST_SEAM__: boolean
 
 export const HOST_NAME = 'com.kevin.jobformfiller'
 
+/** A failed request's error keeps the Task and the Provider of a failed AI
+ *  call, as the Native host sent them (ticket #129). */
 export type PortResult<T> =
   | { ok: true; result: T }
-  | { ok: false; error: { kind: HostErrorKind; message: string } }
+  | { ok: false; error: HostError }
 
 export interface HostPort {
   /** `requestId` is normally generated; the retrying wrapper passes the SAME id on its replay. */
@@ -28,6 +30,7 @@ export const ERROR_COPY: Record<HostErrorKind, string> = {
   db: 'Local database error. See ~/.job-form-filler/host.log.',
   bad_request: 'The panel sent something the host did not understand. Re-scan.',
   unreachable: 'Local host unreachable. Re-run the install script, then reopen Chrome.',
+  no_provider: 'No AI Provider to run this on. Add one in settings, under Providers.',
 }
 
 type Pending = (r: PortResult<unknown>) => void

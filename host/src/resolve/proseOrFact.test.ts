@@ -159,7 +159,7 @@ describe('Erring toward asking', () => {
   it('keeps the kind of a Claude failure, so a Claude rate limit reads as a rate limit', async () => {
     provider.script.tasks = { mapping: { error: 'rate_limit', message: 'claude subscription rate limit reached' } }
     const out = await mapped([WHY])
-    expect(out.llmError).toEqual({ kind: 'rate_limit', message: 'claude subscription rate limit reached' })
+    expect(out.llmError).toEqual({ kind: 'rate_limit', message: 'claude subscription rate limit reached', task: 'mapping', provider: { id: 2, name: 'Codex' } })
   })
 
   it('does the same when the reply is unusable as a whole', async () => {

@@ -1,4 +1,4 @@
-import type { Provider, Task } from '@jff/shared'
+import type { FailedProvider, Provider, Task } from '@jff/shared'
 import { AiCallError, asAiCallError, isTransient, type ProviderDriver, type RunResult, type Usage } from './driver.js'
 import { REPLY_SCHEMAS, type TaskReply } from './replySchemas.js'
 
@@ -12,6 +12,8 @@ export interface AiCallContext {
 
 export interface AiReply<T> {
   value: T
+  /** The Provider the call ran on, for a failure found after it (ticket #129). */
+  provider: FailedProvider
   /** The model that served the reply. */
   model: string
   usage: Usage
@@ -30,8 +32,8 @@ export interface AiCaller {
  * picks) can tell it from a runtime's own unusable output.
  */
 export class UnfitReplyError extends AiCallError {
-  constructor(task: Task, detail: string, usage: Usage) {
-    super('invalid_output', `the ${task} reply did not fit its schema: ${detail}`, usage, task)
+  constructor(task: Task, detail: string, usage: Usage, provider: FailedProvider) {
+    super('invalid_output', `the ${task} reply did not fit its schema: ${detail}`, usage, task, provider)
   }
 }
 
@@ -76,7 +78,10 @@ export function createAiCaller(deps: AiCallerDeps): AiCaller {
   const sleep = deps.sleep ?? realSleep
   return {
     async call<K extends Task>(task: K, prompt: string, ctx: AiCallContext = {}): Promise<AiReply<TaskReply<K>>> {
-      const { driver, model, effort } = await deps.route(task)
+      // Asked once: the retry stays on this Provider, even when the
+      // assignment changes in between (ticket #129).
+      const { driver, model, effort, provider: on } = await deps.route(task)
+      const provider: FailedProvider = { id: on.id, name: on.name }
       const schema = REPLY_SCHEMAS[task]
       const attempts = SINGLE_ATTEMPT.has(task) ? 1 : 2
       let out: RunResult
@@ -94,7 +99,7 @@ export function createAiCaller(deps: AiCallerDeps): AiCaller {
             continue
           }
           const err = asAiCallError(e)
-          throw err === null ? e : new AiCallError(err.kind, err.message, err.usage, task)
+          throw err === null ? e : new AiCallError(err.kind, err.message, err.usage, task, provider)
         }
       }
       // The runtime held the reply to the schema; the Native host checks it
@@ -103,9 +108,9 @@ export function createAiCaller(deps: AiCallerDeps): AiCaller {
       if (!parsed.success) {
         const detail = parsed.error.issues.slice(0, 3)
           .map((i) => `${i.path.length === 0 ? 'the reply' : i.path.join('.')}: ${i.message}`).join('; ')
-        throw new UnfitReplyError(task, detail, out.usage)
+        throw new UnfitReplyError(task, detail, out.usage, provider)
       }
-      return { value: parsed.data as TaskReply<K>, model: out.model, usage: out.usage, durationMs: out.durationMs }
+      return { value: parsed.data as TaskReply<K>, provider, model: out.model, usage: out.usage, durationMs: out.durationMs }
     },
   }
 }

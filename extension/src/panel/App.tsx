@@ -7,6 +7,7 @@ import { offersGeneration } from './generationOffer'
 import { buildRows, refOf, type Row } from './group'
 import { captureFrame, captureRequest, heldValues } from './capture'
 import { createHostPort, ERROR_COPY, hostErrorText, type HostPort } from './port'
+import { readGenerateReply } from './generateReply'
 import { profileCompleteness, type Completeness } from './completeness'
 import { OnboardingView } from './OnboardingView'
 import { ProfileEditor } from './ProfileEditor'
@@ -1638,7 +1639,7 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
     // never land in edits (spec D3).
     setGeneratingRefs((s) => new Set(s).add(ref))
     try {
-      const r = await port.request<{ draft: string; unsupportedClaims?: string[]; model?: string; missing?: string }>('generate', {
+      const r = await port.request<unknown>('generate', {
         handle: row.resolution.handle,
         questionRaw: row.field.label ?? '',
         description: row.field.description,
@@ -1653,30 +1654,36 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
       // it settles into storage. Two rows on two sessions can be generating at
       // once and their drafts must never cross.
       if (!alive(sc)) return 'aborted'
-      if (r.ok) {
-        const draft = r.result.draft
-        const unsupported = r.result.unsupportedClaims ?? []
-        // The Session records which model wrote each Draft (spec #66).
-        const model = typeof r.result.model === 'string' ? r.result.model : null
-        // The gap the writer named rides with the Draft on the question's
-        // record, and a new Draft replaces it (ticket #103).
-        const missing = typeof r.result.missing === 'string' && r.result.missing.trim() !== '' ? r.result.missing : undefined
-        // S4: a settled draft is carried with provenance 'generated', which is
-        // what re-enters generatedRefs on the next step. Its Draft check
-        // warning replaces whatever the row's previous Draft carried.
-        await applyToSession(sc.target, sc.gen, (s) => {
-          const { [ref]: _previous, ...draftWarnings } = s.draftWarnings
-          return rememberAnswer({
-            ...s,
-            edits: { ...s.edits, [ref]: draft },
-            generatedRefs: s.generatedRefs.includes(ref) ? s.generatedRefs : [...s.generatedRefs, ref],
-            draftWarnings: unsupported.length === 0 ? draftWarnings : { ...draftWarnings, [ref]: unsupported },
-          }, ref, draft, 'generated', model, missing)
-        })
-        return 'ok'
+      if (!r.ok) {
+        setHostError(hostErrorText(r.error))
+        return r.error.kind
       }
-      setHostError(hostErrorText(r.error))
-      return r.error.kind
+      // Parsed whole, so why a Draft check did not run is kept (ticket #129).
+      const reply = readGenerateReply(r.result)
+      if (reply === null) {
+        setHostError(hostErrorText({ kind: 'invalid_output', message: 'the Draft came back malformed' }))
+        return 'invalid_output'
+      }
+      const draft = reply.draft
+      const unsupported = reply.unsupportedClaims ?? []
+      // The Session records which model wrote each Draft (spec #66).
+      const model = reply.model ?? null
+      // The gap the writer named rides with the Draft on the question's
+      // record, and a new Draft replaces it (ticket #103).
+      const missing = reply.missing !== undefined && reply.missing.trim() !== '' ? reply.missing : undefined
+      // S4: a settled draft is carried with provenance 'generated', which is
+      // what re-enters generatedRefs on the next step. Its Draft check
+      // warning replaces whatever the row's previous Draft carried.
+      await applyToSession(sc.target, sc.gen, (s) => {
+        const { [ref]: _previous, ...draftWarnings } = s.draftWarnings
+        return rememberAnswer({
+          ...s,
+          edits: { ...s.edits, [ref]: draft },
+          generatedRefs: s.generatedRefs.includes(ref) ? s.generatedRefs : [...s.generatedRefs, ref],
+          draftWarnings: unsupported.length === 0 ? draftWarnings : { ...draftWarnings, [ref]: unsupported },
+        }, ref, draft, 'generated', model, missing)
+      })
+      return 'ok'
     } finally {
       setGeneratingRefs((s) => { const next = new Set(s); next.delete(ref); return next })
     }
@@ -1695,7 +1702,7 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
     && !generatedRefs.includes(r.ref)
     && !generatingRefs.has(r.ref))
 
-  const TERMINAL_GENERATE_KINDS: ReadonlySet<string> = new Set(['not_installed', 'not_authed', 'rate_limit'])
+  const TERMINAL_GENERATE_KINDS: ReadonlySet<string> = new Set(['not_installed', 'not_authed', 'rate_limit', 'no_provider'])
 
   /** Mirror per-session batch state into the runtime, and onto the screen only
    *  while that session is the one being displayed. */

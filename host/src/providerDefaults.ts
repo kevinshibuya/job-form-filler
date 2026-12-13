@@ -1,8 +1,9 @@
 import type Database from 'better-sqlite3'
-import type { Provider, Task } from '@jff/shared'
+import { TASK_NAMES, type AssignmentSource, type Provider, type Task } from '@jff/shared'
 import type { Route, Router } from './ai/aiCaller.js'
 import { AiCallError, UNKNOWN_USAGE } from './ai/driver.js'
 import type { ProviderPool } from './ai/providerPool.js'
+import { getAssignment, type StoredAssignment } from './db/modelAssignments.js'
 import { listProviders } from './db/providers.js'
 
 /*
@@ -47,19 +48,54 @@ export function defaultAssignment<P extends Pick<Provider, 'id' | 'kind'>>(task:
   return null
 }
 
+export interface EffectiveAssignment extends Assignment<Provider> {
+  source: AssignmentSource
+}
+
+/** The Providers and the Task's stored assignment, read together, so the
+ *  assignment's Provider is among the Providers read. */
+function readTask(db: Database.Database, task: Task): { providers: Provider[]; stored: StoredAssignment | null } {
+  return db.transaction(() => ({ providers: listProviders(db), stored: getAssignment(db, task) }))()
+}
+
 /**
- * The Native host's router: at each AI call it reads the Providers as the
- * database holds them now, stops the drivers of removed ones, works out the
- * Task's default and hands back that Provider's live driver.
+ * Where a Task runs now (ticket #129): its stored Model assignment, or else
+ * its default on the Providers given. Null when it has neither. A stored
+ * assignment whose Provider is not among them throws: the Task never moves
+ * to a default by itself.
+ */
+export function effectiveAssignment(task: Task, providers: readonly Provider[], stored: StoredAssignment | null): EffectiveAssignment | null {
+  if (stored !== null) {
+    const provider = providers.find((p) => p.id === stored.providerId)
+    if (provider === undefined) {
+      throw new AiCallError('no_provider', `The ${TASK_NAMES[task]} Task is assigned to a Provider that no longer exists: assign it again in settings.`, UNKNOWN_USAGE, task)
+    }
+    return { provider, model: stored.model, effort: stored.effort, source: 'chosen' }
+  }
+  const fallback = defaultAssignment(task, providers)
+  return fallback === null ? null : { ...fallback, source: 'default' }
+}
+
+/** A Task's effective assignment, read from the database now. */
+export function readEffectiveAssignment(db: Database.Database, task: Task): EffectiveAssignment | null {
+  const { providers, stored } = readTask(db, task)
+  return effectiveAssignment(task, providers, stored)
+}
+
+/**
+ * The Native host's router: at each AI call it reads the Providers and the
+ * Task's Model assignment as the database holds them now, stops the drivers
+ * of removed Providers, and hands back the live driver of the Provider the
+ * assignment, or else the default, names. It never picks another one.
  */
 export function createProviderRouter(db: Database.Database, pool: ProviderPool): Router {
   return async (task: Task): Promise<Route> => {
-    const providers = listProviders(db)
+    const { providers, stored } = readTask(db, task)
     await pool.sync(providers)
-    const assigned = defaultAssignment(task, providers)
+    const assigned = effectiveAssignment(task, providers, stored)
     if (assigned === null) {
-      throw new AiCallError('not_installed', `No Provider to run the ${task} Task on: add one in settings, under Providers.`, UNKNOWN_USAGE, task)
+      throw new AiCallError('no_provider', `No Provider to run the ${TASK_NAMES[task]} Task on: add one in settings, under Providers.`, UNKNOWN_USAGE, task)
     }
-    return { ...assigned, driver: await pool.driverFor(assigned.provider) }
+    return { provider: assigned.provider, model: assigned.model, effort: assigned.effort, driver: await pool.driverFor(assigned.provider) }
   }
 }

@@ -1,6 +1,6 @@
-import { EMAIL_LINK_KEYS, type EmailDraftResult, type EmailLanguage, type EmailLinkKey } from '@jff/shared'
+import { EMAIL_LINK_KEYS, type AiFailure, type EmailDraftResult, type EmailLanguage, type EmailLinkKey } from '@jff/shared'
 import type { AiCaller } from '../ai/aiCaller.js'
-import { AiCallError } from '../ai/driver.js'
+import { AiCallError, describeFailure } from '../ai/driver.js'
 import type { TaskReply } from '../ai/replySchemas.js'
 import { claimsInDraft } from './draftCheck.js'
 import { CAPS, UNTRUSTED_PREAMBLE, fence } from './fence.js'
@@ -189,18 +189,18 @@ export async function draftApplicationEmail(
   ai: AiCaller, input: ApplicationEmailInput, profile: Readonly<Record<string, string>>,
 ): Promise<EmailDraftResult> {
   const askSubject = !hasPageSubject(input.pageSubject)
-  const { value: reply, model, usage } = await ai.call('applicationEmail', buildApplicationEmailPrompt(input))
+  const { value: reply, model, usage, provider } = await ai.call('applicationEmail', buildApplicationEmailPrompt(input))
   // A subject the page gave wins over the writer's. With none from the page,
   // the writer's is the subject, and a reply that gives none is unusable.
   if (askSubject && (reply.subject === null || reply.subject === '')) {
-    throw new AiCallError('invalid_output', 'the Application email writer wrote no subject, and the page gave none', usage, 'applicationEmail')
+    throw new AiCallError('invalid_output', 'the Application email writer wrote no subject, and the page gave none', usage, 'applicationEmail', provider)
   }
   const requested = (reply.links ?? []).filter((k): k is EmailLinkKey => (EMAIL_LINK_KEYS as readonly string[]).includes(k))
   const drafted = sanitizeDraft(reply.body)
 
   let prose = drafted
   let claims: string[] = []
-  let unchecked = false
+  let checkFailure: AiFailure | null = null
   try {
     const checkInput: GenerationInput = {
       question: DRAFT_CHECK_QUESTION[input.language], description: null,
@@ -216,10 +216,9 @@ export async function draftApplicationEmail(
     prose = sanitizeDraft(checked.draft)
     claims = claimsInDraft(prose, checked.unsupported)
   } catch (e) {
-    unchecked = true
-    log('warn', 'Draft check failed; returning the unchecked Application email', {
-      kind: e instanceof AiCallError ? e.kind : 'process', message: e instanceof Error ? e.message : String(e),
-    })
+    // The reply says why the check did not run, and on which Provider (ticket #129).
+    checkFailure = describeFailure(e, 'applicationEmailCheck')
+    log('warn', 'Draft check failed; returning the unchecked Application email', { kind: checkFailure.kind, message: checkFailure.message })
   }
 
   const flagged = [...claims]
@@ -228,5 +227,8 @@ export async function draftApplicationEmail(
   const subject = hasPageSubject(input.pageSubject)
     ? input.pageSubject
     : subjectLine(reply)
-  return { subject, body, model, language: input.language, missingLinks, unsupportedClaims: flagged, unchecked }
+  return {
+    subject, body, model, language: input.language, missingLinks, unsupportedClaims: flagged,
+    unchecked: checkFailure !== null, ...(checkFailure === null ? {} : { checkFailure }),
+  }
 }

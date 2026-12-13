@@ -160,7 +160,7 @@ describe('resolve.mapping', () => {
     provider.script.tasks = { mapping: { error: 'rate_limit', message: 'limit' } }
     const fields = [field(1, 'Anything else?'), field(2, 'What should we know about you?')]
     const r = await send<MappingResult>('resolve.mapping', fields)
-    expect(r.llmError).toEqual({ kind: 'rate_limit', message: 'limit' })
+    expect(r.llmError).toEqual({ kind: 'rate_limit', message: 'limit', task: 'mapping', provider: { id: 2, name: 'Codex' } })
     expect(r.resolutions.map((x) => x.handle.fid)).toEqual([1, 2])
     expect(r.resolutions.every((x) => x.tier === 'needs_input' && x.reason === 'llm-error:rate_limit')).toBe(true)
   })

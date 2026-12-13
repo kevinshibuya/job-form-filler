@@ -1,5 +1,6 @@
 import type Database from 'better-sqlite3'
-import type { Provider, ProviderAuth, ProviderKind } from '@jff/shared'
+import type { Provider, ProviderAuth, ProviderKind, Task } from '@jff/shared'
+import { tasksAssignedTo } from './modelAssignments.js'
 
 /*
  * Providers (spec #120, ticket #127): each AI account the tool runs AI calls
@@ -60,9 +61,24 @@ export function editProvider(db: Database.Database, id: number, patch: ProviderP
   return getProvider(db, id)
 }
 
-/** False when no Provider has the id. */
-export function removeProvider(db: Database.Database, id: number): boolean {
-  return db.prepare('DELETE FROM providers WHERE id = ?').run(id).changes === 1
+export type RemoveOutcome =
+  | { removed: true }
+  | { removed: false; missing: true }
+  /** Refused: these Tasks are assigned to it (ticket #129). */
+  | { removed: false; missing: false; assignedTo: Task[] }
+
+/**
+ * Removes a Provider no Task is assigned to. The check and the delete share
+ * one transaction that takes the write lock first, so an assignment another
+ * Native host writes in between cannot be left pointing at nothing.
+ */
+export function removeProvider(db: Database.Database, id: number): RemoveOutcome {
+  const tx = db.transaction((): RemoveOutcome => {
+    const assignedTo = tasksAssignedTo(db, id)
+    if (assignedTo.length > 0) return { removed: false, missing: false, assignedTo }
+    return db.prepare('DELETE FROM providers WHERE id = ?').run(id).changes === 1 ? { removed: true } : { removed: false, missing: true }
+  })
+  return tx.immediate()
 }
 
 /** Whether the first-start bootstrap has run on this database. */
