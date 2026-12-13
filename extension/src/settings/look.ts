@@ -32,3 +32,8 @@ export const TEXT_ACTION =
 export const FIELD =
   'w-full rounded-lg border border-neutral-300 bg-transparent px-3 py-1.5 font-mono text-[13px] ' +
   'dark:border-neutral-700'
+
+/** An outline text field for words, not paths: the same box in the body face. */
+export const FIELD_TEXT =
+  'w-full rounded-lg border border-neutral-300 bg-transparent px-3 py-1.5 text-[13px] ' +
+  'text-inherit dark:border-neutral-700'

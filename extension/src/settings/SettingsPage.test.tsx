@@ -6,8 +6,8 @@ import { installFakeBrowser } from './testing/fakeBrowser'
 /**
  * The settings page (spec #66, ticket #77), rendered whole on the fake browser:
  * a nav column of sections, a breadcrumb, and the current section's content.
- * In this spec it has one section, Mail, which with no Mail account is the
- * wizard.
+ * Its sections are Mail, which with no Mail account is the wizard, and
+ * Providers (spec #120, ticket #135).
  */
 
 installFakeBrowser()
@@ -18,7 +18,7 @@ describe('the settings page', () => {
     expect(document.querySelector('[data-jff-settings-root]')).not.toBeNull()
     const nav = screen.getByRole('navigation', { name: 'Settings sections' })
     const items = within(nav).getAllByRole('link')
-    expect(items.map((a) => a.textContent)).toEqual(['Mail'])
+    expect(items.map((a) => a.textContent)).toEqual(['Mail', 'Providers'])
     expect(items[0]!.getAttribute('aria-current')).toBe('page')
   })
 
@@ -61,7 +61,17 @@ describe('the settings page at an anchor', () => {
     expect(current()).toBe('Mail')
   })
 
-  it.each(['#providers', '#models', '#models/mapping', '#usage', '#nowhere'])('at %s, whose section is not here yet, shows the first section', (hash) => {
+  it('at #providers shows the Providers section, with the canned host\'s Providers', async () => {
+    history.replaceState(null, '', '#providers')
+    render(<SettingsPage />)
+    expect(current()).toBe('Providers')
+    const providers = screen.getByRole('region', { name: 'Providers' })
+    await waitFor(() => expect(within(within(providers).getByRole('list', { name: 'Providers' })).getAllByRole('button')
+      .map((b) => b.getAttribute('data-jff-provider'))).toEqual(['1', '2', null]))
+    expect(screen.queryByRole('region', { name: 'Mail' })).toBeNull()
+  })
+
+  it.each(['#models', '#models/mapping', '#usage', '#nowhere'])('at %s, whose section is not here yet, shows the first section', (hash) => {
     history.replaceState(null, '', hash)
     render(<SettingsPage />)
     expect(current()).toBe('Mail')

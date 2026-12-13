@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { MailSection } from './MailSection'
+import { ProvidersSection } from './ProvidersSection'
 import { HAIRLINE, MUTED, NAV_GROUND, PAGE_GROUND } from './look'
 import { sectionOfHash } from './open'
 
@@ -9,6 +10,16 @@ function MailIcon() {
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
       <rect x="1.75" y="3.25" width="12.5" height="9.5" rx="1.5" />
       <path d="M2.25 4.25 8 8.75l5.75-4.5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+/** A 16px line icon for Providers: the reference's agent mark, a small robot head. */
+function ProvidersIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
+      <rect x="2.25" y="5.25" width="11.5" height="8" rx="2" />
+      <path d="M8 5.25V2.75M6 9h.01M10 9h.01" strokeLinecap="round" />
     </svg>
   )
 }
@@ -27,6 +38,7 @@ interface Section {
  */
 const SECTIONS: readonly Section[] = [
   { id: 'mail', label: 'Mail', icon: <MailIcon />, content: () => <MailSection /> },
+  { id: 'providers', label: 'Providers', icon: <ProvidersIcon />, content: () => <ProvidersSection /> },
 ]
 
 /** The section the address's anchor names before its slash (`#models/mapping`
