@@ -58,7 +58,7 @@ async function tabIdForUrl(ext: LaunchedExtension, needle: string): Promise<numb
 test.describe.configure({ timeout: 240_000 })
 
 test('a Lever form under Lever\'s own hostname gets the Lever labels and the posting page\'s text', async () => {
-  const host = await startHost({ mode: 'ok' })
+  const host = await startHost()
   const ext = await launchWithExtension()
 
   const postingRequests: string[] = []

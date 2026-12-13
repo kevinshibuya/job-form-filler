@@ -137,6 +137,113 @@ export const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE applied_prose_answers ADD COLUMN kind TEXT NOT NULL DEFAULT 'prose' CHECK (kind IN ('prose', 'personal_fact'));
     `),
   },
+  {
+    version: 9,
+    name: 'Session records',
+    // One record per Session the Side panel started (ticket #124), keyed by
+    // the durable id it gave it. A record the Native host made from an id it
+    // had not seen may lack the address, the ATS and the title. `ended` is
+    // null while there is no recorded end: such a Session is abandoned, or
+    // still open. The Canonical URL ties a Session to the Applied job on its
+    // Job posting, and the start time places it in a date range.
+    up: (db) => db.exec(`
+      CREATE TABLE sessions (
+        id            TEXT PRIMARY KEY,
+        started_at    TEXT NOT NULL,
+        url           TEXT,
+        canonical_url TEXT,
+        title         TEXT,
+        company       TEXT,
+        ats           TEXT,
+        channel       TEXT NOT NULL DEFAULT 'form' CHECK (channel IN ('form', 'email')),
+        ended         TEXT CHECK (ended IN ('applied', 'discarded')),
+        ended_at      TEXT,
+        CHECK ((ended IS NULL) = (ended_at IS NULL))
+      );
+      CREATE INDEX sessions_by_canonical_url ON sessions (canonical_url);
+      CREATE INDEX sessions_by_start ON sessions (started_at);
+    `),
+  },
+  {
+    version: 10,
+    name: 'Providers',
+    // Each Provider the tool runs AI calls on (ticket #127, ADR 0002). An
+    // empty config home is the CLI's own default. AUTOINCREMENT: a removed
+    // Provider's id is never given to another, since a Native host keeps a
+    // driver per id and the id is the order of creation that picks a default.
+    // The bootstrap marker's one row says the first-start bootstrap ran, so a
+    // user who removed every Provider does not get them back.
+    up: (db) => db.exec(`
+      CREATE TABLE providers (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind        TEXT NOT NULL CHECK (kind IN ('claude', 'codex')),
+        name        TEXT NOT NULL,
+        binary_path TEXT NOT NULL,
+        config_home TEXT NOT NULL DEFAULT '',
+        auth        TEXT NOT NULL DEFAULT 'signIn' CHECK (auth IN ('signIn', 'apiKey')),
+        created_at  TEXT NOT NULL
+      );
+      CREATE TABLE providers_bootstrap (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        at TEXT NOT NULL
+      );
+    `),
+  },
+  {
+    version: 11,
+    name: 'Model assignments',
+    // Only the Model assignments the user chose (ticket #129): a Task with no
+    // row runs on its default, worked out at each AI call. The Task is not
+    // checked against a list, so a Task a later version adds needs no
+    // migration. A null effort is the model's own default. The foreign key
+    // keeps an assigned Provider from being deleted; the remove request
+    // refuses first and names the Tasks.
+    up: (db) => db.exec(`
+      CREATE TABLE model_assignments (
+        task        TEXT PRIMARY KEY,
+        provider_id INTEGER NOT NULL REFERENCES providers(id),
+        model       TEXT NOT NULL CHECK (model <> ''),
+        effort      TEXT CHECK (effort IS NULL OR effort <> ''),
+        assigned_at TEXT NOT NULL
+      );
+      CREATE INDEX model_assignments_by_provider ON model_assignments (provider_id);
+    `),
+  },
+  {
+    version: 12,
+    name: 'AI call log',
+    // One row per AI call (ticket #133): each attempt that reached a
+    // Provider. The Provider's name and kind are copied as they were, so the
+    // history survives a rename or a removal; its id has no foreign key for
+    // the same reason. A null count is one the runtime did not report. No
+    // prompt and no reply text is kept. `regeneration` is set on a writer's
+    // call and `flagged` on a check's that succeeded; both are null on every
+    // other Task. Indexed by time and by Session.
+    up: (db) => db.exec(`
+      CREATE TABLE ai_calls (
+        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+        at            TEXT NOT NULL,
+        session_id    TEXT REFERENCES sessions(id),
+        task          TEXT NOT NULL,
+        provider_id   INTEGER NOT NULL,
+        provider_name TEXT NOT NULL,
+        provider_kind TEXT NOT NULL CHECK (provider_kind IN ('claude', 'codex')),
+        model         TEXT NOT NULL,
+        effort        TEXT,
+        input_tokens  INTEGER,
+        cached_tokens INTEGER,
+        output_tokens INTEGER,
+        duration_ms   INTEGER NOT NULL,
+        ok            INTEGER NOT NULL CHECK (ok IN (0, 1)),
+        error_kind    TEXT,
+        regeneration  INTEGER CHECK (regeneration IN (0, 1)),
+        flagged       INTEGER CHECK (flagged IN (0, 1)),
+        CHECK ((ok = 1) = (error_kind IS NULL))
+      );
+      CREATE INDEX ai_calls_by_time ON ai_calls (at);
+      CREATE INDEX ai_calls_by_session ON ai_calls (session_id, at);
+    `),
+  },
 ]
 
 /** The file carries a schema version this Native host does not know: a newer

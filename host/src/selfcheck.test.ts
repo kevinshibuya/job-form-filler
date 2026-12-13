@@ -1,241 +1,217 @@
-import { describe, it, expect, vi } from 'vitest'
-import { realAuthCache, realProbeAuth, realProbeCodexAuth, selfCheck, summariseProbeFailure } from './selfcheck.js'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
+import type Database from 'better-sqlite3'
+import type { HostResponse, Provider, ProviderKind, SelfCheck } from '@jff/shared'
+import { createAiCaller } from './ai/aiCaller.js'
+import type { AccountReading, ProviderSpec } from './ai/driver.js'
+import { createProviderPool } from './ai/providerPool.js'
+import { createClaudeDriver } from './ai/claudeDriver.js'
+import { createTempCodexDriver, type TempAccountIo } from './ai/tempDrivers.js'
+import { claudeTranscript, replayQuery } from './testing/claudeReplay.js'
+import type { HostConfig } from './config.js'
+import { addProvider } from './db/providers.js'
+import { openDb } from './db/repos.js'
+import { handleRaw, type HandlerDeps } from './handlers.js'
+import { createProviderRouter } from './providerDefaults.js'
+import { createSelfCheck, selfCheck } from './selfcheck.js'
+import { factsReply, mappingReply, scriptedProvider, type FakeProvider, type FakeScript } from './testing/fakeAi.js'
 
-const base = {
-  claudePath: '/opt/homebrew/bin/claude',
-  codexPath: '/opt/homebrew/bin/codex',
-  dbPath: '/tmp/jff-test.sqlite',
-  fileExists: () => true,
-  dbOk: () => true,
-  readAuthCache: () => null,
-  writeAuthCache: vi.fn(),
-  probeCodexAuth: async () => ({ ok: true, detail: 'logged in' }),
-  now: () => new Date('2026-07-27T12:00:00Z'),
+// The host log is a file under the real home directory: no test writes to it.
+vi.mock('./log.js', () => ({ log: vi.fn() }))
+
+/**
+ * The Self-check (spec #120, decision 57; ticket #128) at the Native host's
+ * request seam: the handler on a database that holds the Providers, with the
+ * Self-check and the AI caller the Native host builds, each Provider's driver
+ * a scripted fake built from its row. What a test asserts is the response and
+ * what each fake was asked for.
+ */
+
+const SIGNED_IN: AccountReading = { installed: true, signedIn: true, detail: 'signed in', accountType: null, plan: null }
+
+/** Every structured Task the tests ask for answers with a reply its schema accepts. */
+const ANSWERS: FakeScript = {
+  tasks: {
+    mapping: { reply: mappingReply([{ ref: '0:1', decision: 'custom' }]) },
+    factsExtract: { reply: factsReply({ email: 'ada@example.com' }) },
+  },
 }
 
+interface Built { spec: ProviderSpec; fake: FakeProvider }
+
+/** A Native host's Self-check and AI path on `db`, with a fake built for each
+ *  Provider from the script of its kind. */
+function hostOn(db: Database.Database, scripts: Partial<Record<ProviderKind, FakeScript>> = {}, opts: { timeoutMs?: number } = {}) {
+  const built: Built[] = []
+  const factory = (spec: ProviderSpec): FakeProvider => {
+    const fake = scriptedProvider({ ...structuredClone(ANSWERS), ...scripts[spec.kind] })
+    built.push({ spec, fake })
+    return fake
+  }
+  const pool = createProviderPool({ claude: factory, codex: factory })
+  const deps: HandlerDeps = {
+    db,
+    ai: createAiCaller({ route: createProviderRouter(db, pool), sleep: async () => {} }),
+    config: { claudePath: '/opt/tools/bin/claude', codexPath: '/opt/tools/bin/codex', projectsPaths: [] } as unknown as HostConfig,
+    selfCheckFn: createSelfCheck({ db, pool, dbPath: '/tmp/jff-test.sqlite', ...opts }),
+  }
+  const send = (method: string, params: unknown): Promise<HostResponse> =>
+    handleRaw(deps, { requestId: crypto.randomUUID(), method, params })
+  /** The fake of a Provider, by its binary path. */
+  const fakeOf = (p: Provider): FakeProvider => {
+    const b = built.find((x) => x.spec.kind === p.kind && x.spec.binaryPath === p.binaryPath)
+    if (b === undefined) throw new Error(`no driver was built for ${p.name}`)
+    return b.fake
+  }
+  const check = async (): Promise<SelfCheck> => ok<SelfCheck>(await send('selfCheck', {}))
+  return { send, check, fakeOf, built }
+}
+
+function ok<T>(res: HostResponse): T {
+  if (!res.ok) throw new Error(`expected ok, got ${res.error.kind}: ${res.error.message}`)
+  return res.result as T
+}
+
+const claude = (db: Database.Database, over: Partial<Provider> = {}): Provider =>
+  addProvider(db, { kind: 'claude', name: 'Claude Code', binaryPath: '/opt/tools/bin/claude', configHome: '', auth: 'signIn', ...over })
+const codex = (db: Database.Database, over: Partial<Provider> = {}): Provider =>
+  addProvider(db, { kind: 'codex', name: 'Codex', binaryPath: '/opt/tools/bin/codex', configHome: '', auth: 'signIn', ...over })
+
+const mapping = {
+  epoch: 5, url: 'https://boards.greenhouse.io/acme/jobs/1', hostname: 'boards.greenhouse.io',
+  company: 'Acme', jobText: 'Senior engineer wanted.',
+  fields: [{
+    frameId: 0, fid: 1, epoch: 5, label: 'Describe a hard bug you fixed.', name: null,
+    idAttr: null, kind: 'text', options: [], required: false, visible: true,
+    currentValue: null, demographic: false,
+  }],
+}
+
+let db: Database.Database
+beforeEach(() => { db = openDb(':memory:') })
+
+describe('the Self-check reports each Provider', () => {
+  it('lists every Provider in the order they were created, with installed, signed in, a detail line and the account, and no per-CLI field', async () => {
+    const c = claude(db)
+    const x = codex(db, { name: 'Codex (work)' })
+    const host = hostOn(db, {
+      claude: { account: { ...SIGNED_IN, detail: 'signed in as a subscriber', accountType: 'subscription', plan: 'pro' } },
+      codex: { account: { installed: true, signedIn: false, detail: 'not signed in: run `codex login`', accountType: null, plan: null } },
+    })
+    const r = await host.check()
+    expect(Object.keys(r).sort()).toEqual(['db', 'node', 'providers'])
+    expect(r.providers).toEqual([
+      { id: c.id, name: 'Claude Code', kind: 'claude', installed: true, signedIn: true, detail: 'signed in as a subscriber', accountType: 'subscription', plan: 'pro' },
+      { id: x.id, name: 'Codex (work)', kind: 'codex', installed: true, signedIn: false, detail: 'not signed in: run `codex login`', accountType: null, plan: null },
+    ])
+  })
+
+  it('reports two Providers of one kind each on its own reading', async () => {
+    claude(db, { name: 'Personal' })
+    claude(db, { name: 'Work', binaryPath: '/opt/work/bin/claude' })
+    const host = hostOn(db)
+    const r = await host.check()
+    expect(r.providers.map((p) => p.name)).toEqual(['Personal', 'Work'])
+    expect(host.built).toHaveLength(2)
+  })
+
+  it('reads one account per Provider and makes no AI call; a Mapping request on the same fakes makes one', async () => {
+    const c = claude(db)
+    const x = codex(db)
+    const host = hostOn(db)
+    await host.check()
+    expect(host.fakeOf(c).readings).toEqual(['account'])
+    expect(host.fakeOf(x).readings).toEqual(['account'])
+    expect(host.fakeOf(c).calls).toEqual([])
+    expect(host.fakeOf(x).calls).toEqual([])
+
+    ok(await host.send('resolve.mapping', mapping))
+    expect(host.fakeOf(x).calls.map((call) => call.task)).toEqual(['mapping'])
+  })
+
+  it('reports a Provider whose account reading threw as not working, with the reason, and still reports the others', async () => {
+    const c = claude(db)
+    codex(db)
+    const host = hostOn(db, { claude: { account: () => { throw new Error('the runtime crashed') } } })
+    const r = await host.check()
+    expect(r.providers.find((p) => p.id === c.id)).toMatchObject({ installed: false, signedIn: false, detail: 'the runtime crashed' })
+    expect(r.providers.find((p) => p.kind === 'codex')).toMatchObject({ installed: true, signedIn: true })
+  })
+
+  it('reports a Provider whose account reading never answers as timed out once the bound passes, and then answers', async () => {
+    const c = claude(db)
+    codex(db)
+    const host = hostOn(db, { claude: { account: () => new Promise<AccountReading>(() => {}) } }, { timeoutMs: 30 })
+    const r = await host.check()
+    expect(r.providers.find((p) => p.id === c.id)).toMatchObject({ installed: false, signedIn: false, detail: 'timed out' })
+    expect(r.providers.find((p) => p.kind === 'codex')).toMatchObject({ installed: true, signedIn: true })
+  })
+
+  it('reads every account together', async () => {
+    claude(db)
+    const x = codex(db)
+    let release!: () => void
+    const gate = new Promise<void>((done) => { release = done })
+    const host = hostOn(db, { claude: { account: async () => { await gate; return SIGNED_IN } } })
+    const pending = host.check()
+    await vi.waitFor(() => expect(host.fakeOf(x).readings).toEqual(['account']))
+    release()
+    expect((await pending).providers.every((p) => p.signedIn)).toBe(true)
+  })
+
+  it('with no Provider at all, reports none', async () => {
+    const r = await hostOn(db).check()
+    expect(r.providers).toEqual([])
+  })
+
+  it('reports node ok on the current runtime (the plan pins Node >= 20), and a usable database', async () => {
+    const r = await hostOn(db).check()
+    expect(r.node).toEqual({ ok: true, version: process.version })
+    expect(r.db).toEqual({ ok: true, path: '/tmp/jff-test.sqlite' })
+  })
+})
+
+describe('Onboarding on one working Provider', () => {
+  it('with only a Claude Code Provider, the Self-check reports it working and the fact extraction runs on it', async () => {
+    const c = claude(db)
+    const host = hostOn(db)
+    expect((await host.check()).providers).toMatchObject([{ id: c.id, installed: true, signedIn: true }])
+    const facts = await host.send('facts.extract', { cvText: 'Ada Lovelace, ada@example.com' })
+    expect(facts).toMatchObject({ ok: true, result: { email: 'ada@example.com' } })
+    expect(host.fakeOf(c).calls.map((call) => call.task)).toEqual(['factsExtract'])
+  })
+})
+
 describe('selfCheck', () => {
-  it('reports node ok on the current runtime (the plan pins Node >= 20)', async () => {
-    const r = await selfCheck({ ...base, probeAuth: async () => ({ ok: true, detail: 'ok' }) })
-    expect(r.node.ok).toBe(true)
-    expect(r.node.version).toBe(process.version)
-  })
-
   it('reports a refused database with the reason, whatever the connection says', async () => {
-    const r = await selfCheck({
-      ...base, probeAuth: async () => ({ ok: true, detail: 'ok' }),
-      dbRefusal: 'The database comes from a newer version of the tool (schema version 9; this Native host knows up to 1).',
-    })
-    expect(r.db).toEqual({
-      ok: false, path: base.dbPath,
-      detail: 'The database comes from a newer version of the tool (schema version 9; this Native host knows up to 1).',
-    })
-  })
-
-  it('reports claude not found when the configured path does not exist', async () => {
-    const r = await selfCheck({ ...base, fileExists: () => false, probeAuth: async () => ({ ok: true, detail: 'ok' }) })
-    expect(r.claude).toMatchObject({ ok: false })
-    expect(r.claude.detail).toMatch(/not found/i)
-  })
-
-  it('does not probe auth when the claude binary is missing', async () => {
-    const probeAuth = vi.fn(async () => ({ ok: true, detail: 'ok' }))
-    await selfCheck({ ...base, fileExists: () => false, probeAuth })
-    expect(probeAuth).not.toHaveBeenCalled()
-  })
-
-  it('reuses a cached auth result younger than 12 hours', async () => {
-    const probeAuth = vi.fn(async () => ({ ok: true, detail: 'fresh' }))
-    const r = await selfCheck({
-      ...base, probeAuth,
-      readAuthCache: () => ({ claude: { ok: true, detail: 'cached', at: '2026-07-27T06:00:00Z' } }),
-    })
-    expect(probeAuth).not.toHaveBeenCalled()
-    expect(r.auth).toEqual({ ok: true, detail: 'cached' })
-  })
-
-  it('re-probes when the cached auth result is older than 12 hours', async () => {
-    const probeAuth = vi.fn(async () => ({ ok: true, detail: 'fresh' }))
-    const r = await selfCheck({
-      ...base, probeAuth,
-      readAuthCache: () => ({ claude: { ok: true, detail: 'stale', at: '2026-07-26T06:00:00Z' } }),
-    })
-    expect(probeAuth).toHaveBeenCalledTimes(1)
-    expect(r.auth.detail).toBe('fresh')
-  })
-
-  it('never caches a failed auth probe', async () => {
-    const writeAuthCache = vi.fn()
-    await selfCheck({
-      ...base, writeAuthCache,
-      probeAuth: async () => ({ ok: false, detail: 'not logged in' }),
-      // Keep codex failing too, so nothing at all is written and the claim
-      // stays exactly what it was before the second vendor existed.
-      probeCodexAuth: async () => ({ ok: false, detail: 'not logged in' }),
-    })
-    expect(writeAuthCache).not.toHaveBeenCalled()
-  })
-
-  it('caches the succeeding vendor even when the other probe fails', async () => {
-    const writeAuthCache = vi.fn()
-    await selfCheck({
-      ...base, writeAuthCache,
-      probeAuth: async () => ({ ok: false, detail: 'not logged in' }),
-      probeCodexAuth: async () => ({ ok: true, detail: 'codex in' }),
-    })
-    expect(writeAuthCache).toHaveBeenCalledTimes(1)
-    expect(writeAuthCache.mock.calls[0][0].claude).toBeUndefined()
-    expect(writeAuthCache.mock.calls[0][0].codex).toMatchObject({ ok: true })
-  })
-
-  it('probes both vendors when neither cache entry exists', async () => {
-    const probeAuth = vi.fn(async () => ({ ok: true, detail: 'claude in' }))
-    const probeCodexAuth = vi.fn(async () => ({ ok: true, detail: 'codex in' }))
-    const r = await selfCheck({ ...base, probeAuth, probeCodexAuth })
-    expect(probeAuth).toHaveBeenCalledTimes(1)
-    expect(probeCodexAuth).toHaveBeenCalledTimes(1)
-    expect(r.codexAuth).toEqual({ ok: true, detail: 'codex in' })
-  })
-
-  it('skips the codex probe when its cache entry is fresh', async () => {
-    const probeCodexAuth = vi.fn(async () => ({ ok: true, detail: 'fresh' }))
-    const r = await selfCheck({
-      ...base, probeCodexAuth,
-      probeAuth: async () => ({ ok: true, detail: 'ok' }),
-      readAuthCache: () => ({ codex: { ok: true, detail: 'cached codex', at: '2026-07-27T06:00:00Z' } }),
-    })
-    expect(probeCodexAuth).not.toHaveBeenCalled()
-    expect(r.codexAuth).toEqual({ ok: true, detail: 'cached codex' })
-  })
-
-  it('reports codex not found when the configured path does not exist', async () => {
-    const probeCodexAuth = vi.fn(async () => ({ ok: true, detail: 'never' }))
-    const r = await selfCheck({
-      ...base, probeCodexAuth,
-      probeAuth: async () => ({ ok: true, detail: 'ok' }),
-      fileExists: (p: string) => p !== base.codexPath,
-    })
-    expect(r.codex).toMatchObject({ ok: false })
-    expect(r.codex.detail).toMatch(/codex CLI not found/i)
-    expect(probeCodexAuth).not.toHaveBeenCalled()
-  })
-
-  it('surfaces a codex sign-in failure as codexAuth.ok false', async () => {
-    const r = await selfCheck({
-      ...base,
-      probeAuth: async () => ({ ok: true, detail: 'ok' }),
-      probeCodexAuth: async () => ({ ok: false, detail: 'codex CLI is not logged in. Run `codex login` in a terminal.' }),
-    })
-    expect(r.codexAuth.ok).toBe(false)
-    expect(r.codexAuth.detail).toMatch(/codex login/)
-  })
-
-  it('caching BOTH vendors in one run keeps both — the second write must not drop the first', async () => {
-    // The bug this pins: each arm spreading the ORIGINAL cache file means the
-    // codex write clobbers the claude entry written moments earlier, so a cold
-    // cache re-probes claude on every open forever.
-    const writeAuthCache = vi.fn()
-    await selfCheck({
-      ...base, writeAuthCache,
-      readAuthCache: () => null,
-      probeAuth: async () => ({ ok: true, detail: 'claude in' }),
-      probeCodexAuth: async () => ({ ok: true, detail: 'codex in' }),
-    })
-    expect(writeAuthCache).toHaveBeenCalledTimes(2)
-    const last = writeAuthCache.mock.calls[1][0]
-    expect(last.claude).toMatchObject({ ok: true, detail: 'claude in' })
-    expect(last.codex).toMatchObject({ ok: true, detail: 'codex in' })
-  })
-
-  it('caching one vendor keeps the other vendor entry', async () => {
-    const writeAuthCache = vi.fn()
-    await selfCheck({
-      ...base, writeAuthCache,
-      probeAuth: async () => ({ ok: true, detail: 'claude in' }),
-      probeCodexAuth: async () => ({ ok: false, detail: 'codex out' }),
-      readAuthCache: () => ({ codex: { ok: true, detail: 'old codex', at: '2026-07-20T06:00:00Z' } }),
-    })
-    // The codex probe failed, so only claude is written — and the stale codex
-    // entry survives the write rather than being dropped.
-    const written = writeAuthCache.mock.calls[0][0]
-    expect(written.claude).toMatchObject({ ok: true, detail: 'claude in' })
-    expect(written.codex).toMatchObject({ detail: 'old codex' })
+    const reason = 'The database comes from a newer version of the tool (schema version 9; this Native host knows up to 1).'
+    const r = await selfCheck({ dbPath: '/tmp/jff-test.sqlite', dbOk: () => true, dbRefusal: reason, providers: [] })
+    expect(r.db).toEqual({ ok: false, path: '/tmp/jff-test.sqlite', detail: reason })
   })
 })
 
-describe('realAuthCache', () => {
-  it('reads a legacy flat entry as the claude entry', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'jff-auth-'))
-    const path = join(dir, 'authcheck.json')
-    writeFileSync(path, JSON.stringify({ ok: true, detail: 'legacy', at: '2026-07-27T06:00:00Z' }), 'utf8')
-    const file = realAuthCache(path).readAuthCache()
-    expect(file?.claude).toMatchObject({ ok: true, detail: 'legacy' })
-    expect(file?.codex).toBeUndefined()
-    rmSync(dir, { recursive: true, force: true })
+describe('the Self-check over the shipped drivers', () => {
+  const io = (over: Partial<TempAccountIo> = {}): TempAccountIo => ({
+    fileExists: () => true, readAuthCache: () => null, writeAuthEntry: vi.fn(), now: () => new Date('2026-07-27T12:00:00Z'), ...over,
   })
 
-  it('reads a per-vendor file unchanged', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'jff-auth-'))
-    const path = join(dir, 'authcheck.json')
-    writeFileSync(path, JSON.stringify({ claude: { ok: true, detail: 'c', at: 'x' }, codex: { ok: false, detail: 'd', at: 'y' } }), 'utf8')
-    const file = realAuthCache(path).readAuthCache()
-    expect(file?.claude).toMatchObject({ detail: 'c' })
-    expect(file?.codex).toMatchObject({ detail: 'd' })
-    rmSync(dir, { recursive: true, force: true })
-  })
-
-  it('returns null when the file is absent', () => {
-    expect(realAuthCache('/nonexistent/authcheck.json').readAuthCache()).toBeNull()
-  })
-})
-
-describe('summariseProbeFailure', () => {
-  it('keeps the last ERROR line out of a page of codex retry noise', () => {
-    const raw = [
-      'Reading additional input from stdin...',
-      'ERROR: Reconnecting... 4/5',
-      'ERROR: Reconnecting... 5/5',
-      'ERROR: unexpected status 404 Not Found, url: https://chatgpt.com/backend-api/codex/responses',
-    ].join('\n')
-    expect(summariseProbeFailure(raw)).toBe('unexpected status 404 Not Found, url: https://chatgpt.com/backend-api/codex/responses')
-  })
-
-  it('falls back to the last non-empty line when nothing is tagged ERROR', () => {
-    expect(summariseProbeFailure('one\n\ntwo\n')).toBe('two')
-  })
-
-  it('caps a very long line', () => {
-    const out = summariseProbeFailure('x'.repeat(500))
-    expect(out.length).toBe(200)
-    expect(out.endsWith('\u2026')).toBe(true)
-  })
-
-  it('never returns an empty detail', () => {
-    expect(summariseProbeFailure('   \n  \n')).toMatch(/no output/)
-  })
-})
-
-describe('the sign-in probes', () => {
-  const schemaOk = { ok: true }
-
-  it('gives claude a one-minute budget and a single attempt', async () => {
-    const complete = vi.fn(async () => schemaOk)
-    await realProbeAuth('/bin/claude', 'claude-opus-5', { complete })()
-    expect(complete.mock.calls[0]?.[2]).toMatchObject({ model: 'claude-opus-5', timeoutMs: 180_000, retryTransient: false })
-  })
-
-  it('gives codex the same budget and a single attempt', async () => {
-    const complete = vi.fn(async () => schemaOk)
-    await realProbeCodexAuth('/bin/codex', 'gpt-5.6-luna', { complete })()
-    expect(complete.mock.calls[0]?.[2]).toMatchObject({ model: 'gpt-5.6-luna', timeoutMs: 180_000, retryTransient: false })
-  })
-
-  it('summarises a noisy codex failure instead of shipping it whole', async () => {
-    const complete = vi.fn(async () => { throw new Error('boot\nERROR: Reconnecting... 5/5\nERROR: unexpected status 404 Not Found') })
-    const r = await realProbeCodexAuth('/bin/codex', 'gpt-5.6-luna', { complete })()
-    expect(r.ok).toBe(false)
-    expect(r.detail).toBe('unexpected status 404 Not Found')
+  it('reports a missing claude as not installed and does not start it, and probes the codex that is there', async () => {
+    const claudePath = '/nonexistent/tools/bin/claude'
+    const codexPath = '/opt/tools/bin/codex'
+    const files = io({ fileExists: (p) => p !== claudePath })
+    const claude = replayQuery(claudeTranscript('account'))
+    const codexProbe = vi.fn(async () => ({ ok: true }))
+    const r = await selfCheck({
+      dbPath: '/tmp/jff-test.sqlite', dbOk: () => true,
+      providers: [
+        { provider: { id: 1, name: 'Claude Code', kind: 'claude' }, driver: createClaudeDriver({ kind: 'claude', binaryPath: claudePath, configHome: '', auth: 'signIn' }, { query: claude.query }) },
+        { provider: { id: 2, name: 'Codex', kind: 'codex' }, driver: createTempCodexDriver({ kind: 'codex', binaryPath: codexPath, configHome: '', auth: 'signIn' }, { io: files, runner: { complete: codexProbe } }) },
+      ],
+    })
+    expect(r.providers).toMatchObject([
+      { name: 'Claude Code', installed: false, signedIn: false, detail: `Claude Code was not found at ${claudePath}.` },
+      { name: 'Codex', installed: true, signedIn: true, detail: 'logged in' },
+    ])
+    expect(claude.queries).toHaveLength(0)
+    expect(codexProbe).toHaveBeenCalledTimes(1)
   })
 })

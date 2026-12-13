@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { z } from 'zod'
+import { z } from 'zod/v3'
 import type { HostErrorKind } from '@jff/shared'
 
 const SPAWN_TIMEOUT_MS = 240_000

@@ -1,4 +1,4 @@
-import type { HostErrorKind, HostRequest, HostResponse, SelfCheck } from '@jff/shared'
+import { TASKS, type HostError, type HostErrorKind, type HostRequest, type HostResponse, type ModelInfo, type SelfCheck, type Task, type TaskAssignment } from '@jff/shared'
 
 /** Compile-time test-seam flag, defined in vite.config.ts (and by vitest). A
  *  release build defines it false, which strips the fake port from the bundle. */
@@ -6,9 +6,19 @@ declare const __JFF_TEST_SEAM__: boolean
 
 export const HOST_NAME = 'com.kevin.jobformfiller'
 
+/** A failed request's error keeps the Task and the Provider of a failed AI
+ *  call, as the Native host sent them (ticket #129). `aiCalls` is how many AI
+ *  calls the request made, on a request that can make one (ticket #133). */
 export type PortResult<T> =
-  | { ok: true; result: T }
-  | { ok: false; error: { kind: HostErrorKind; message: string } }
+  | { ok: true; result: T; aiCalls?: number }
+  | { ok: false; error: HostError; aiCalls?: number }
+
+/** A response as the port hands it on: its result or error, and its count of
+ *  AI calls when the Native host sent one. */
+function resultOf<T>(res: HostResponse): PortResult<T> {
+  const counted = res.aiCalls === undefined ? {} : { aiCalls: res.aiCalls }
+  return res.ok ? { ok: true, result: res.result as T, ...counted } : { ok: false, error: res.error, ...counted }
+}
 
 export interface HostPort {
   /** `requestId` is normally generated; the retrying wrapper passes the SAME id on its replay. */
@@ -28,6 +38,7 @@ export const ERROR_COPY: Record<HostErrorKind, string> = {
   db: 'Local database error. See ~/.job-form-filler/host.log.',
   bad_request: 'The panel sent something the host did not understand. Re-scan.',
   unreachable: 'Local host unreachable. Re-run the install script, then reopen Chrome.',
+  no_provider: 'No AI Provider to run this on. Add one in settings, under Providers.',
 }
 
 type Pending = (r: PortResult<unknown>) => void
@@ -52,7 +63,7 @@ export function createNativeHostPort(connect: () => chrome.runtime.Port = () => 
     const resolve = pending.get(res?.requestId)
     if (resolve === undefined) return // a response we never asked for; ignore it
     pending.delete(res.requestId)
-    resolve(res.ok ? { ok: true, result: res.result } : { ok: false, error: res.error })
+    resolve(resultOf(res))
   })
 
   port.onDisconnect.addListener(() => {
@@ -126,6 +137,38 @@ export function createRetryingHostPort(makePort: () => HostPort = () => createNa
   }
 }
 
+/** A port that says when a request's response reports an AI call. */
+export interface WatchedPort extends HostPort {
+  /** Calls `cb` after each response that reports at least one AI call, or a
+   *  failure that names a Provider. Returns the unsubscribe. */
+  onAiCall(cb: () => void): () => void
+}
+
+/**
+ * The one place the Side panel learns that an AI call happened (ticket #134):
+ * every request goes through this port, so whatever asks for Usage and Limit
+ * windows after one listens here, and not at each place a request is sent.
+ * A response that reports AI calls, or a failure that names the Provider it
+ * failed on, tells the listeners once; anything else tells nobody.
+ */
+export function watchAiCalls(inner: HostPort): WatchedPort {
+  const listeners = new Set<() => void>()
+  return {
+    async request<T>(method: HostRequest['method'], params: unknown, requestId?: string): Promise<PortResult<T>> {
+      const r = await inner.request<T>(method, params, requestId)
+      if ((r.aiCalls ?? 0) > 0 || (!r.ok && r.error.provider != null)) for (const cb of [...listeners]) cb()
+      return r
+    },
+    onAiCall(cb) {
+      const own = (): void => cb()
+      listeners.add(own)
+      return () => { listeners.delete(own) }
+    },
+    onDisconnect(cb) { inner.onDisconnect(cb) },
+    disconnect() { inner.disconnect() },
+  }
+}
+
 declare global {
   interface Window {
     /** Injected by the Playwright full-loop smoke to bridge to a REAL host child process. */
@@ -135,11 +178,37 @@ declare global {
 
 const FAKE_SELF_CHECK: SelfCheck = {
   node: { ok: true, version: 'v20.0.0' },
-  claude: { ok: true, path: '(fake)', detail: 'found' },
-  auth: { ok: true, detail: 'logged in' },
-  codex: { ok: true, path: '(fake)', detail: 'found' },
-  codexAuth: { ok: true, detail: 'logged in' },
   db: { ok: true, path: '(fake)' },
+  providers: [
+    { id: 1, name: 'Claude Code', kind: 'claude', installed: true, signedIn: true, detail: 'signed in', accountType: null, plan: null },
+    { id: 2, name: 'Codex', kind: 'codex', installed: true, signedIn: true, detail: 'signed in', accountType: null, plan: null },
+  ],
+}
+
+/** The canned models of each kind, with their efforts. */
+const FAKE_MODELS: Record<'claude' | 'codex', ModelInfo[]> = {
+  claude: [
+    { id: 'claude-opus-5-5', displayName: 'Claude Opus 5.5', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: null },
+    { id: 'claude-sonnet-5-5', displayName: 'Claude Sonnet 5.5', efforts: ['low', 'medium', 'high', 'max'], defaultEffort: null },
+  ],
+  codex: [{ id: 'gpt-6.2-sol', displayName: 'GPT-6.2-Sol', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'medium' }],
+}
+
+const fakeProvider = (id: number): TaskAssignment['provider'] => {
+  const p = FAKE_SELF_CHECK.providers.find((x) => x.id === id)!
+  return { id: p.id, name: p.name, kind: p.kind }
+}
+
+/** A Task's default with both canned Providers: the writers on Claude, the rest on Codex. */
+const fakeAssignment = (task: Task): TaskAssignment => (task === 'generate' || task === 'applicationEmail'
+  ? { task, source: 'default', provider: fakeProvider(1), model: 'claude-opus-5-5', effort: null }
+  : { task, source: 'default', provider: fakeProvider(2), model: 'gpt-6.2-sol', effort: null })
+
+/** `assignments.set`'s answer: the row as the request chose it. */
+function fakeChosen(params: unknown): TaskAssignment | null {
+  const p = params as Partial<{ task: Task; providerId: number; model: string; effort: string | null }> | null
+  if (p?.task === undefined || p.providerId === undefined || p.model === undefined) return null
+  return { task: p.task, source: 'chosen', provider: fakeProvider(p.providerId), model: p.model, effort: p.effort ?? null }
 }
 
 /**
@@ -153,8 +222,7 @@ export function createFakeHostPort(): HostPort {
   return {
     async request<T>(method: HostRequest['method'], params: unknown, requestId: string = crypto.randomUUID()): Promise<PortResult<T>> {
       if (typeof window.__jffHostBridge === 'function') {
-        const res = await window.__jffHostBridge({ requestId, method, params })
-        return res.ok ? { ok: true, result: res.result as T } : { ok: false, error: res.error }
+        return resultOf<T>(await window.__jffHostBridge({ requestId, method, params }))
       }
       const canned: Record<string, unknown> = {
         selfCheck: FAKE_SELF_CHECK,
@@ -192,8 +260,25 @@ export function createFakeHostPort(): HostPort {
         'email.draft': { subject: 'Application', body: 'Hello,\n\nFake Draft.\n\nBest regards,\nFake User', model: 'fake', language: 'en', missingLinks: [], unsupportedClaims: [], unchecked: false },
         save: { saved: 0 },
         'qa.list': { page: 0, done: true, items: [], omitted: 0 },
+        // The Providers the canned Self-check reads, and the bootstrap paths.
+        'providers.list': {
+          providers: FAKE_SELF_CHECK.providers.map(({ id, kind, name }) => ({
+            id, kind, name, binaryPath: `/usr/local/bin/${kind}`, configHome: '', auth: 'signIn', createdAt: new Date(0).toISOString(),
+          })),
+          bootstrapPaths: { claude: '/usr/local/bin/claude', codex: '/usr/local/bin/codex' },
+        },
+        // The Model assignments: every Task on its default for the two canned
+        // Providers, and each Provider's models. A change answers the row as chosen.
+        'assignments.list': { assignments: TASKS.map(fakeAssignment) },
+        'assignments.set': fakeChosen(params),
+        'assignments.reset': fakeAssignment(((params as { task?: Task } | null)?.task) ?? 'mapping'),
+        'providers.models': { models: FAKE_MODELS[(params as { id?: number } | null)?.id === 2 ? 'codex' : 'claude'] },
         // The Mail account: the canned host has none, so the settings page shows the wizard.
         'mail.status': { state: 'none' },
+        // Usage (ticket #134): the canned Session has made no AI call, and
+        // the canned host reads no Limit windows.
+        'usage.session': { models: [], aiCalls: 0 },
+        'limits.list': { providers: [] },
         // A Capture: the canned host writes nothing and says so.
         'capture.save': { path: '(fake host: nothing saved)' },
       }

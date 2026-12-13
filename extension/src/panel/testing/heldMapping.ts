@@ -2,7 +2,7 @@ import { afterEach, beforeEach, vi } from 'vitest'
 import 'fake-indexeddb/auto'
 import { act } from '@testing-library/react'
 import {
-  ACCOMMODATION_REASON, OPTIONS_READ, asksAboutAccommodation, norm, type EnumField, type FoundAddress, type JobTextReply, type FieldHandle, type HostErrorKind, type HostResponse, type LearnWordingParams, type OptionPickParams, type ApplyAddressPickParams, type EmailDraftParams, type EmailDraftResult, type MailSendArrivedParams, type MailSendArrivedResult, type MailSendParams, type MailSendResult, type MailSendersResult, type MailStatus, type Resolution,
+  ACCOMMODATION_REASON, OPTIONS_READ, asksAboutAccommodation, norm, type EnumField, type FoundAddress, type JobTextReply, type FieldHandle, type HostErrorKind, type HostResponse, type LearnWordingParams, type OptionPickParams, type ApplyAddressPickParams, type EmailDraftParams, type EmailDraftResult, type MailSendArrivedParams, type MailSendArrivedResult, type MailSendParams, type MailSendResult, type MailSendersResult, type MailStatus, type Resolution, type SelfCheck,
 } from '@jff/shared'
 import { clearResume, saveResume } from '../resume'
 
@@ -33,13 +33,13 @@ if (typeof Blob.prototype.arrayBuffer !== 'function') {
   })
 }
 
-const SELF_CHECK = {
+const SELF_CHECK: SelfCheck = {
   node: { ok: true, version: 'v20.0.0' },
-  claude: { ok: true, path: '(fake)', detail: 'found' },
-  auth: { ok: true, detail: 'logged in' },
-  codex: { ok: true, path: '(fake)', detail: 'found' },
-  codexAuth: { ok: true, detail: 'logged in' },
   db: { ok: true, path: '(fake)' },
+  providers: [
+    { id: 1, name: 'Claude Code', kind: 'claude', installed: true, signedIn: true, detail: 'signed in', accountType: null, plan: null },
+    { id: 2, name: 'Codex', kind: 'codex', installed: true, signedIn: true, detail: 'signed in', accountType: null, plan: null },
+  ],
 }
 const ONBOARDED = { email: 'ada@example.com', phone: '+15550100', fullName: 'Ada Lovelace', country: 'United Kingdom' }
 
@@ -56,6 +56,9 @@ export const resolution = (h: FieldHandle, patch: Partial<Resolution>): Resoluti
 export interface Held { fields: EnumField[]; reply: (r: HostResponse) => void; requestId: string }
 
 export interface HeldMappingHost {
+  /** What the Self-check answers: every Provider working unless a test sets
+   *  another before render. */
+  selfCheck: SelfCheck
   /** The Fields every Scan enumerates. Set before render. */
   fields: EnumField[]
   /** fid → the value the first step fills. Every other Field is left pending,
@@ -173,6 +176,7 @@ export function installHeldMappingHost(): HeldMappingHost {
     Object.assign(host, {
       fields: [], firstValues: {}, firstCandidates: {}, firstPatch: {}, firstNeedsInput: [], nothingPending: false, holdFirst: false,
       mappingFor: (fs: EnumField[]) => fs.map((f) => resolution(f, {})),
+      selfCheck: structuredClone(SELF_CHECK),
       held: [], firstRequests: [], firstCompanies: [], frameUrl: 'https://jobs.example.com/apply', mappingCount: 0, page: {}, fills: [], sent: [], reads: [], refuse: {}, offers: {}, scans: 0, storage: {},
       picks: [], pick: () => ({ position: null }), learned: [],
       addresses: [], addressPicks: [], addressPick: () => ({ position: null }), emailDrafts: [], emailDraft: draftReply, otherFrames: [], methods: [], jobText: { text: '', selector: null, source: 'none' }, pickText: null, holdScan: false,
@@ -189,7 +193,7 @@ export function installHeldMappingHost(): HeldMappingHost {
       const p = params as { epoch: number; fields: EnumField[]; company?: string | null }
       host.methods.push(method)
       if (method === 'profile.get') return { requestId, ok: true, result: ONBOARDED }
-      if (method === 'selfCheck') return { requestId, ok: true, result: SELF_CHECK }
+      if (method === 'selfCheck') return { requestId, ok: true, result: host.selfCheck }
       if (method === 'selector.get') return { requestId, ok: true, result: { selector: null } }
       if (method === 'resolve.first') {
         host.firstRequests.push(p.fields)

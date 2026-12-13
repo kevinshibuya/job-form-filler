@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { z } from 'zod'
+import type { z } from 'zod/v3'
 import { isTimeoutSignal, parseLooseJson, type CallOpts, type SleepFn } from './claudeCli.js'
 
 /** The runner's default budget. Callers that need longer pass `timeoutMs`

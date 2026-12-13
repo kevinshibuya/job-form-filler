@@ -6,7 +6,7 @@ import type Database from 'better-sqlite3'
 import type { HostResponse } from '@jff/shared'
 import { openDb } from './db/repos.js'
 import { handleRaw, type HandlerDeps } from './handlers.js'
-import { resolveModels } from './llm/models.js'
+import { aiOn, scriptedProvider } from './testing/fakeAi.js'
 
 // Saving a Capture (spec #41, ticket #47), as a Native host request on an
 // in-memory database. The captures folder and the private-strings file are
@@ -64,12 +64,10 @@ beforeEach(() => {
   db = openDb(':memory:')
   deps = {
     db,
-    runner: { complete: vi.fn() } as unknown as HandlerDeps['runner'],
-    codex: { complete: vi.fn() } as unknown as HandlerDeps['codex'],
-    models: resolveModels({}),
+    ai: aiOn(scriptedProvider()),
     config: {
       claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:',
-      authCachePath: join(tmp, 'auth.json'), capturesDir, privateStringsPath, models: {},
+      authCachePath: join(tmp, 'auth.json'), capturesDir, privateStringsPath
     },
     selfCheckFn: async () => { throw new Error('not in this test') },
   }

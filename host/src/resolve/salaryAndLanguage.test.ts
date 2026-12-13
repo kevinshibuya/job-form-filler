@@ -1,17 +1,17 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach } from 'vitest'
 import { type EnumField, type Resolution, type WidgetKind } from '@jff/shared'
 import type Database from 'better-sqlite3'
 import { getAnswerBank, openDb, setAnswerBank, setProfile } from '../db/repos.js'
 import { handleRequest, type HandlerDeps } from '../handlers.js'
+import { mappingReply, aiOn, scriptedProvider } from '../testing/fakeAi.js'
 import { buildProfileSummary } from '../llm/generate.js'
-import { resolveModels } from '../llm/models.js'
 
 // Ticket #33: `salary` is an amount with its currency and period, always
 // Proposed; `notice`, `earliestStart` and `remotePreference` hold one Value
 // for English and one for Portuguese, and a Field takes the Value in its own
 // language. Old text of all four has no Value. Every test goes through the
-// host's request handler with a real in-memory database and a fake Mapping
-// runner (spec #6, testing decision 2). The persona is Ada Lovelace.
+// host's request handler with a real in-memory database and the scripted fake
+// Provider (spec #6, testing decision 2). The persona is Ada Lovelace.
 
 type Decision = { decision: 'known_key' | 'reuse_answer' | 'custom'; knownKey?: string }
 
@@ -23,18 +23,15 @@ beforeEach(() => {
   db = openDb(':memory:')
   setProfile(db, { fullName: 'Ada Lovelace', email: 'ada@example.com', phone: '+15550100', country: 'United Kingdom' })
   decide = () => ({ decision: 'custom' })
-  const mapping = vi.fn(async (prompt: string) =>
+  const mapping = (prompt: string) =>
     [...prompt.matchAll(/^- ref=(\S+)/gm)].map((m) => {
       const d = decide(m[1]!)
       return { ref: m[1]!, decision: d.decision, knownKey: d.knownKey ?? null, answerId: null }
-    }))
-  const unused = { complete: vi.fn(async () => { throw new Error('claude is not part of Resolution') }) }
+    })
   deps = {
     db,
-    runner: unused as unknown as HandlerDeps['runner'],
-    codex: { complete: mapping } as unknown as HandlerDeps['codex'],
-    models: resolveModels({}),
-    config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt', models: {} },
+    ai: aiOn(scriptedProvider({ tasks: { mapping: ({ prompt }) => ({ reply: mappingReply(mapping(prompt)) }) } })),
+    config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt' },
     selfCheckFn: async () => { throw new Error('not used') },
   }
 })

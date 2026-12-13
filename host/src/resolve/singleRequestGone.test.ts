@@ -1,11 +1,11 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach } from 'vitest'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative, resolve as resolvePath } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { HostRequestSchema, type HostRequest } from '@jff/shared'
 import { openDb } from '../db/repos.js'
 import { handleRequest, type HandlerDeps } from '../handlers.js'
-import { resolveModels } from '../llm/models.js'
+import { mappingReply, aiOn, scriptedProvider, type FakeProvider } from '../testing/fakeAi.js'
 
 // Resolution runs in two requests, `resolve.first` and `resolve.mapping`. The
 // single request that ran both steps in one pass is gone: the shared schema
@@ -23,19 +23,20 @@ const params = {
   }],
 }
 
-const claudeComplete = vi.fn(async (): Promise<unknown> => ({ draft: 'x' }))
-const codexComplete = vi.fn(async (): Promise<unknown> => [{ ref: '0:1', decision: 'custom', knownKey: null, answerId: null }])
 let deps: HandlerDeps
+let provider: FakeProvider
 
 beforeEach(() => {
-  claudeComplete.mockClear()
-  codexComplete.mockClear()
+  provider = scriptedProvider({
+    tasks: {
+      mapping: { reply: mappingReply([{ ref: '0:1', decision: 'custom' }]) },
+      generate: { reply: { draft: 'x', missing: null } },
+    },
+  })
   deps = {
     db: openDb(':memory:'),
-    runner: { complete: claudeComplete } as unknown as HandlerDeps['runner'],
-    codex: { complete: codexComplete } as unknown as HandlerDeps['codex'],
-    models: resolveModels({}),
-    config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt', models: {} },
+    ai: aiOn(provider),
+    config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt' },
     selfCheckFn: async () => { throw new Error('not used') },
   }
 })
@@ -55,8 +56,7 @@ describe('the single resolve request is gone', () => {
     const requestId = crypto.randomUUID()
     const r = await handleRequest(deps, { requestId, method: GONE, params } as unknown as HostRequest)
     expect(r).toMatchObject({ requestId, ok: false, error: { kind: 'bad_request' } })
-    expect(codexComplete).not.toHaveBeenCalled()
-    expect(claudeComplete).not.toHaveBeenCalled()
+    expect(provider.calls).toEqual([])
   })
 
   it('a repeated resolve request id is still a bad request, not a replayed success', async () => {

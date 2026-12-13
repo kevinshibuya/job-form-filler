@@ -229,6 +229,206 @@ describe('openDb migrations', () => {
     db.close()
   })
 
+  it('opens a database from before Session records with its rows kept, and the new table takes a record', () => {
+    const path = tempDbPath()
+    // The shape the Native host left before ticket #124: every migration up
+    // to the kind of a kept answer, with rows in it.
+    const before = openDb(path, MIGRATIONS.slice(0, 8))
+    expect(version(before)).toBe(8)
+    setProfile(before, { email: 'ada@example.com', firstName: 'Ada' })
+    markApplied(before, {
+      url: 'https://jobs.example.com/5', company: 'Acme', jobTitle: 'Analyst', channel: 'form',
+      proseAnswers: [{ question: 'Why us?', text: 'The engines.', aiDrafted: false, edited: false, model: null, kind: 'personal_fact' }],
+    })
+    before.prepare("INSERT INTO about_me (id, text) VALUES (1, 'I write programs for engines.')").run()
+    const tables = ['profile', 'applied_jobs', 'applied_prose_answers', 'about_me', 'request_log']
+    const rowsBefore = tables.map((t) => before.prepare(`SELECT * FROM ${t} ORDER BY rowid`).all())
+    before.close()
+
+    const db = openDb(path)
+    expect(version(db)).toBe(MIGRATIONS.length)
+    expect(version(db)).toBeGreaterThan(8)
+    expect(tables.map((t) => db.prepare(`SELECT * FROM ${t} ORDER BY rowid`).all())).toEqual(rowsBefore)
+    expect(db.prepare('SELECT COUNT(*) AS n FROM sessions').get()).toEqual({ n: 0 })
+    db.prepare(
+      `INSERT INTO sessions (id, started_at, url, canonical_url, title, company, ats, channel)
+       VALUES ('s-1', '2026-12-01T09:30:00.000Z', 'https://jobs.example.com/5', 'jobs.example.com/5', 'Analyst', 'Acme', 'generic', 'form')`,
+    ).run()
+    expect(db.prepare('SELECT id, ended FROM sessions').all()).toEqual([{ id: 's-1', ended: null }])
+    db.close()
+  })
+
+  it('opens a database from before Providers with its rows kept, no Provider and no bootstrap marker, and the new table takes a Provider', () => {
+    const path = tempDbPath()
+    // The shape the Native host left before ticket #127: every migration up
+    // to the Session records, with rows in it.
+    const before = openDb(path, MIGRATIONS.slice(0, 9))
+    expect(version(before)).toBe(9)
+    setProfile(before, { email: 'ada@example.com', firstName: 'Ada' })
+    markApplied(before, { url: 'https://jobs.example.com/6', company: 'Acme', jobTitle: 'Analyst', channel: 'form', proseAnswers: [] })
+    before.prepare(
+      `INSERT INTO sessions (id, started_at, url, canonical_url, title, company, ats, channel)
+       VALUES ('s-1', '2026-12-01T09:30:00.000Z', 'https://jobs.example.com/6', 'jobs.example.com/6', 'Analyst', 'Acme', 'generic', 'form')`,
+    ).run()
+    const tables = ['profile', 'applied_jobs', 'sessions', 'request_log']
+    const rowsBefore = tables.map((t) => before.prepare(`SELECT * FROM ${t} ORDER BY rowid`).all())
+    before.close()
+
+    const db = openDb(path)
+    expect(version(db)).toBe(MIGRATIONS.length)
+    expect(version(db)).toBeGreaterThan(9)
+    expect(tables.map((t) => db.prepare(`SELECT * FROM ${t} ORDER BY rowid`).all())).toEqual(rowsBefore)
+    expect(db.prepare('SELECT COUNT(*) AS n FROM providers').get()).toEqual({ n: 0 })
+    expect(db.prepare('SELECT COUNT(*) AS n FROM providers_bootstrap').get()).toEqual({ n: 0 })
+    db.prepare(
+      `INSERT INTO providers (kind, name, binary_path, config_home, auth, created_at)
+       VALUES ('codex', 'Codex', '/usr/local/bin/codex', '', 'signIn', '2026-12-12T09:00:00.000Z')`,
+    ).run()
+    expect(db.prepare('SELECT id, kind, name, config_home AS configHome, auth FROM providers').all())
+      .toEqual([{ id: 1, kind: 'codex', name: 'Codex', configHome: '', auth: 'signIn' }])
+    db.close()
+  })
+
+  it('opens a database from before Model assignments with its rows kept, no assignment in it, and the new table takes one', () => {
+    const path = tempDbPath()
+    // The shape the Native host left before ticket #129: every migration up
+    // to the Providers, with rows in it.
+    const before = openDb(path, MIGRATIONS.slice(0, 10))
+    expect(version(before)).toBe(10)
+    setProfile(before, { email: 'ada@example.com', firstName: 'Ada' })
+    markApplied(before, { url: 'https://jobs.example.com/7', company: 'Acme', jobTitle: 'Analyst', channel: 'form', proseAnswers: [] })
+    before.prepare(
+      `INSERT INTO sessions (id, started_at, url, canonical_url, title, company, ats, channel)
+       VALUES ('s-1', '2026-12-01T09:30:00.000Z', 'https://jobs.example.com/7', 'jobs.example.com/7', 'Analyst', 'Acme', 'generic', 'form')`,
+    ).run()
+    before.prepare(
+      `INSERT INTO providers (kind, name, binary_path, config_home, auth, created_at)
+       VALUES ('claude', 'Claude Code', '/usr/local/bin/claude', '', 'signIn', '2026-12-12T09:00:00.000Z')`,
+    ).run()
+    before.prepare("INSERT INTO providers_bootstrap (id, at) VALUES (1, '2026-12-12T09:00:00.000Z')").run()
+    const tables = ['profile', 'applied_jobs', 'sessions', 'providers', 'providers_bootstrap', 'request_log']
+    const rowsBefore = tables.map((t) => before.prepare(`SELECT * FROM ${t} ORDER BY rowid`).all())
+    before.close()
+
+    const db = openDb(path)
+    expect(version(db)).toBe(MIGRATIONS.length)
+    expect(version(db)).toBeGreaterThan(10)
+    expect(tables.map((t) => db.prepare(`SELECT * FROM ${t} ORDER BY rowid`).all())).toEqual(rowsBefore)
+    expect(db.prepare('SELECT COUNT(*) AS n FROM model_assignments').get()).toEqual({ n: 0 })
+    db.prepare(
+      `INSERT INTO model_assignments (task, provider_id, model, effort, assigned_at)
+       VALUES ('generate', 1, 'claude-opus-5-5', 'high', '2026-12-12T10:00:00.000Z')`,
+    ).run()
+    expect(db.prepare('SELECT task, provider_id AS providerId, model, effort FROM model_assignments').all())
+      .toEqual([{ task: 'generate', providerId: 1, model: 'claude-opus-5-5', effort: 'high' }])
+    db.close()
+  })
+
+  it('opens a database from before the AI call log with its rows kept, no AI call in it, and the new table takes one', () => {
+    const path = tempDbPath()
+    // The shape the Native host left before ticket #133: every migration up
+    // to the Model assignments, with rows in it.
+    const before = openDb(path, MIGRATIONS.slice(0, 11))
+    expect(version(before)).toBe(11)
+    setProfile(before, { email: 'ada@example.com', firstName: 'Ada' })
+    markApplied(before, { url: 'https://jobs.example.com/7', company: 'Acme', jobTitle: 'Analyst', channel: 'form', proseAnswers: [] })
+    before.prepare(
+      `INSERT INTO sessions (id, started_at, url, canonical_url, title, company, ats, channel)
+       VALUES ('s-1', '2026-12-01T09:30:00.000Z', 'https://jobs.example.com/7', 'jobs.example.com/7', 'Analyst', 'Acme', 'generic', 'form')`,
+    ).run()
+    before.prepare(
+      `INSERT INTO providers (kind, name, binary_path, config_home, auth, created_at)
+       VALUES ('claude', 'Claude Code', '/usr/local/bin/claude', '', 'signIn', '2026-12-12T09:00:00.000Z')`,
+    ).run()
+    before.prepare(
+      `INSERT INTO model_assignments (task, provider_id, model, effort, assigned_at)
+       VALUES ('generate', 1, 'claude-opus-5-5', 'high', '2026-12-12T10:00:00.000Z')`,
+    ).run()
+    const tables = ['profile', 'applied_jobs', 'sessions', 'providers', 'model_assignments', 'request_log']
+    const rowsBefore = tables.map((t) => before.prepare(`SELECT * FROM ${t} ORDER BY rowid`).all())
+    before.close()
+
+    const db = openDb(path)
+    expect(version(db)).toBe(MIGRATIONS.length)
+    expect(version(db)).toBeGreaterThan(11)
+    expect(tables.map((t) => db.prepare(`SELECT * FROM ${t} ORDER BY rowid`).all())).toEqual(rowsBefore)
+    expect(db.prepare('SELECT COUNT(*) AS n FROM ai_calls').get()).toEqual({ n: 0 })
+    db.prepare(
+      `INSERT INTO ai_calls (at, session_id, task, provider_id, provider_name, provider_kind, model, effort,
+                             input_tokens, cached_tokens, output_tokens, duration_ms, ok, error_kind)
+       VALUES ('2026-12-12T10:05:00.000Z', 's-1', 'generate', 1, 'Claude Code', 'claude', 'claude-opus-5-5', 'high',
+               1200, 300, 450, 15000, 1, NULL)`,
+    ).run()
+    expect(db.prepare('SELECT session_id AS sessionId, task, provider_name AS providerName, input_tokens AS input, ok FROM ai_calls').all())
+      .toEqual([{ sessionId: 's-1', task: 'generate', providerName: 'Claude Code', input: 1200, ok: 1 }])
+    db.close()
+  })
+
+  it('refuses an AI call row whose success and error kind disagree, or whose Session does not exist', () => {
+    const db = openDb(':memory:')
+    const insert = (patch: Record<string, unknown>): unknown => db.prepare(
+      `INSERT INTO ai_calls (at, session_id, task, provider_id, provider_name, provider_kind, model, effort,
+                             input_tokens, cached_tokens, output_tokens, duration_ms, ok, error_kind)
+       VALUES ('2026-12-12T10:05:00.000Z', @sessionId, 'mapping', 1, 'Codex', 'codex', 'gpt-6.2-sol', NULL,
+               NULL, NULL, NULL, 900, @ok, @errorKind)`,
+    ).run({ sessionId: null, ok: 1, errorKind: null, ...patch })
+    expect(() => insert({ ok: 1, errorKind: 'timeout' })).toThrow(/CHECK/)
+    expect(() => insert({ ok: 0, errorKind: null })).toThrow(/CHECK/)
+    expect(() => insert({ sessionId: 'no-such-session' })).toThrow(/FOREIGN KEY/)
+    expect(() => insert({ ok: 0, errorKind: 'rate_limit' })).not.toThrow()
+    db.close()
+  })
+
+  it('keeps one Model assignment per Task, refuses an empty model and an assignment to a Provider that does not exist, and keeps an assigned Provider from being deleted', () => {
+    const db = openDb(':memory:')
+    db.prepare(
+      `INSERT INTO providers (kind, name, binary_path, config_home, auth, created_at)
+       VALUES ('codex', 'Codex', '/bin/codex', '', 'signIn', '2026-12-12T09:00:00.000Z')`,
+    ).run()
+    const insert = (patch: Record<string, unknown>): unknown => db.prepare(
+      `INSERT INTO model_assignments (task, provider_id, model, effort, assigned_at)
+       VALUES (@task, @providerId, @model, @effort, '2026-12-12T10:00:00.000Z')`,
+    ).run({ task: 'mapping', providerId: 1, model: 'gpt-6.2-sol', effort: null, ...patch })
+    expect(() => insert({ model: '' })).toThrow(/CHECK/)
+    expect(() => insert({ providerId: 9 })).toThrow(/FOREIGN KEY/)
+    expect(() => insert({})).not.toThrow()
+    expect(() => insert({ model: 'gpt-6-luna' })).toThrow(/UNIQUE|PRIMARY/)
+    expect(() => db.prepare('DELETE FROM providers WHERE id = 1').run()).toThrow(/FOREIGN KEY/)
+    db.close()
+  })
+
+  it('refuses a Provider of a kind or an auth it does not know, and never gives a removed Provider\'s id to another', () => {
+    const db = openDb(':memory:')
+    const insert = (patch: Record<string, unknown>): number => Number(db.prepare(
+      `INSERT INTO providers (kind, name, binary_path, config_home, auth, created_at)
+       VALUES (@kind, 'P', '/bin/p', '', @auth, '2026-12-12T09:00:00.000Z')`,
+    ).run({ kind: 'claude', auth: 'signIn', ...patch }).lastInsertRowid)
+    expect(() => insert({ kind: 'gemini' })).toThrow(/CHECK/)
+    expect(() => insert({ auth: 'password' })).toThrow(/CHECK/)
+    expect(insert({ auth: 'apiKey' })).toBe(1)
+    const second = insert({})
+    db.prepare('DELETE FROM providers WHERE id = ?').run(second)
+    expect(insert({ kind: 'codex' })).toBe(second + 1)
+    db.close()
+  })
+
+  it('refuses a Session record with a channel or an end it does not know, or an end with no time', () => {
+    const db = openDb(':memory:')
+    const insert = (patch: Record<string, unknown>): unknown => db.prepare(
+      `INSERT INTO sessions (id, started_at, channel, ended, ended_at)
+       VALUES (@id, '2026-12-01T09:30:00.000Z', @channel, @ended, @endedAt)`,
+    ).run({ id: crypto.randomUUID(), channel: 'form', ended: null, endedAt: null, ...patch })
+    expect(() => insert({})).not.toThrow()
+    expect(() => insert({ ended: 'applied', endedAt: '2026-12-01T10:00:00.000Z' })).not.toThrow()
+    expect(() => insert({ ended: 'discarded', endedAt: '2026-12-01T10:00:00.000Z' })).not.toThrow()
+    expect(() => insert({ channel: 'fax' })).toThrow(/CHECK/)
+    expect(() => insert({ ended: 'abandoned', endedAt: '2026-12-01T10:00:00.000Z' })).toThrow(/CHECK/)
+    expect(() => insert({ ended: 'applied' })).toThrow(/CHECK/)
+    expect(() => insert({ id: 'same' })).not.toThrow()
+    expect(() => insert({ id: 'same' })).toThrow(/UNIQUE|PRIMARY/)
+    db.close()
+  })
+
   it('refuses a channel other than form or email', () => {
     const db = openDb(':memory:')
     expect(() => db.prepare(`INSERT INTO applied_jobs (url, canonical_url, marked_at, channel)

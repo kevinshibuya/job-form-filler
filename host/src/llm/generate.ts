@@ -1,6 +1,5 @@
-import { z } from 'zod'
 import { ABOUT_ME_MAX, asksAboutAccommodation, displayValue, isFieldKey, type FieldClass } from '@jff/shared'
-import type { CallOpts, ClaudeRunner } from './claudeCli.js'
+import type { AiCallContext, AiCaller } from '../ai/aiCaller.js'
 import { CAPS, UNTRUSTED_PREAMBLE, fence } from './fence.js'
 
 export interface GenerationInput {
@@ -83,17 +82,15 @@ export interface FormAnswerInput extends GenerationInput {
   fieldClass: FieldClass
 }
 
-/** `missing`: what stored fact would let the writer answer, one line in
- *  English (spec #98). Absent, null or blank when the Draft is fully supported. */
-export const GenerationResponseSchema = z.object({ draft: z.string(), missing: z.string().nullish() })
-
 /** The longest gap line a reply carries, in characters. */
 export const MISSING_MAX = 300
 
-/** What the writer returns: the Draft, and the gap it named, null for none. */
+/** What the writer returns: the Draft, the gap it named, null for none, and
+ *  the model that wrote it. */
 export interface GenerationOutput {
   draft: string
   missing: string | null
+  model: string
 }
 
 /**
@@ -199,9 +196,9 @@ export function buildGenerationPrompt(input: FormAnswerInput): string {
     '',
     ...(input.fieldClass === 'prose' ? PROSE_RULES : PERSONAL_FACT_RULES),
     '',
-    'Also name what is missing: when the blocks above do not fully support the draft, set "missing" to one line in English saying which stored fact about the candidate would let you answer the question. Leave "missing" out when the draft is fully supported.',
+    'Also name what is missing: when the blocks above do not fully support the draft, set "missing" to one line in English saying which stored fact about the candidate would let you answer the question. Set "missing" to null when the draft is fully supported.',
     '',
-    'Return {"draft": "...", "missing": "..."}.',
+    'Return {"draft": "...", "missing": "..."}, with "missing" null when nothing is missing.',
   ].join('\n')
 }
 
@@ -223,7 +220,9 @@ export function sanitizeMissing(s: string | null | undefined): string | null {
   return line === '' ? null : line
 }
 
-export async function runGeneration(runner: ClaudeRunner, input: FormAnswerInput, opts: CallOpts): Promise<GenerationOutput> {
-  const out = await runner.complete(buildGenerationPrompt(input), GenerationResponseSchema, opts)
-  return { draft: sanitizeDraft(out.draft), missing: sanitizeMissing(out.missing) }
+export async function runGeneration(ai: AiCaller, input: FormAnswerInput, ctx: AiCallContext = {}): Promise<GenerationOutput> {
+  // `missing`: what stored fact would let the writer answer, one line in
+  // English (spec #98); null, or blank, when the Draft is fully supported.
+  const { value: out, model } = await ai.call('generate', buildGenerationPrompt(input), ctx)
+  return { draft: sanitizeDraft(out.draft), missing: sanitizeMissing(out.missing), model }
 }

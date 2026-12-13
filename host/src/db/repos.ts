@@ -6,6 +6,7 @@ import {
 } from '@jff/shared'
 import { canonicalUrl } from '../canonicalUrl.js'
 import { MIGRATIONS, migrate, type Migration } from './migrations.js'
+import { endSession } from './sessionRecords.js'
 
 const REQUEST_LOG_TTL_MS = 7 * 24 * 60 * 60 * 1000
 
@@ -322,13 +323,17 @@ const toApplied = (r: RawApplied): AppliedJob => ({
  *
  *  An `email` is the Application email the mark records, stored beside the
  *  Applied job in the same transaction. A later mark adds one and never
- *  deletes one. */
+ *  deletes one.
+ *
+ *  A `sessionId` names the Session the mark ends (spec #120): it is recorded
+ *  as applied in the same transaction, so neither lands without the other. */
 export function markApplied(
   db: Database.Database,
   row: {
     url: string; company: string | null; jobTitle: string | null
     channel?: AppliedChannel; proseAnswers?: readonly KeptProseAnswer[]
     email?: NewApplicationEmail
+    sessionId?: string
   },
 ): AppliedJob {
   const canonical = canonicalUrl(row.url)
@@ -354,6 +359,9 @@ export function markApplied(
       })
     }
     if (row.email !== undefined) insertApplicationEmail(db, got.id, row.email)
+    if (row.sessionId !== undefined) {
+      endSession(db, row.sessionId, 'applied', { url: row.url, company: row.company, title: row.jobTitle, channel: row.channel ?? 'form' })
+    }
     return got
   })
   return tx()
@@ -603,10 +611,14 @@ export function recordSentEmail(
   r: {
     requestId: string; url: string; company: string | null; jobTitle: string | null
     email: NewApplicationEmail & { senderAddress: string; gmailMessageId: string; gmailThreadId: string }
+    sessionId?: string
   },
 ): SentAnswer {
   const tx = db.transaction((): SentAnswer => {
-    const job = markApplied(db, { url: r.url, company: r.company, jobTitle: r.jobTitle, channel: 'email', email: r.email })
+    const job = markApplied(db, {
+      url: r.url, company: r.company, jobTitle: r.jobTitle, channel: 'email', email: r.email,
+      ...(r.sessionId === undefined ? {} : { sessionId: r.sessionId }),
+    })
     const answer: SentAnswer = {
       appliedJobId: job.id, markedAt: job.markedAt, gmailMessageId: r.email.gmailMessageId, gmailThreadId: r.email.gmailThreadId,
     }
@@ -630,16 +642,25 @@ export function recordSentEmail(
  */
 export function recordArrivedEmail(
   db: Database.Database,
-  r: { requestId: string; url: string; company: string | null; jobTitle: string | null; email: NewApplicationEmail },
+  r: { requestId: string; url: string; company: string | null; jobTitle: string | null; email: NewApplicationEmail; sessionId?: string },
 ): { ok: true; job: AppliedJob } | { ok: false; state: SendAttemptState } {
   const tx = db.transaction((): { ok: true; job: AppliedJob } | { ok: false; state: SendAttemptState } => {
     const attempt = getSendAttempt(db, r.requestId)
     if (attempt?.state === 'sent') {
       const job = checkApplied(db, r.url)
-      if (job !== null) return { ok: true, job }
+      if (job !== null) {
+        // Asked again: the Applied job is there, and its Session ends with it.
+        if (r.sessionId !== undefined) {
+          endSession(db, r.sessionId, 'applied', { url: r.url, company: r.company, title: r.jobTitle, channel: 'email' })
+        }
+        return { ok: true, job }
+      }
     }
     if (attempt !== null && attempt.state !== 'started' && attempt.state !== 'sent') return { ok: false, state: attempt.state }
-    const job = markApplied(db, { url: r.url, company: r.company, jobTitle: r.jobTitle, channel: 'email', email: r.email })
+    const job = markApplied(db, {
+      url: r.url, company: r.company, jobTitle: r.jobTitle, channel: 'email', email: r.email,
+      ...(r.sessionId === undefined ? {} : { sessionId: r.sessionId }),
+    })
     const now = new Date().toISOString()
     if (attempt === null) {
       db.prepare(

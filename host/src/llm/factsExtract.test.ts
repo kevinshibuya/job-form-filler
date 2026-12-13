@@ -1,5 +1,7 @@
-import { describe, it, expect, vi } from 'vitest'
-import type { CodexRunner } from './codexCli.js'
+import { describe, it, expect } from 'vitest'
+import { FIELD_KEYS } from '@jff/shared'
+import { aiOn, scriptedProvider } from '../testing/fakeAi.js'
+import { aiAnswering } from '../testing/stubDriver.js'
 import { buildFactsExtractPrompt, runFactsExtract } from './factsExtract.js'
 
 describe('buildFactsExtractPrompt', () => {
@@ -12,17 +14,30 @@ describe('buildFactsExtractPrompt', () => {
     }
   })
 
-  it('instructs omission over guessing', () => {
-    expect(prompt).toMatch(/omit a key rather than guess/i)
+  it('asks for null over guessing, and for every key', () => {
+    expect(prompt).toMatch(/set a key to null rather than guess/i)
+    expect(prompt).toMatch(/every key from the list and no other: a string where the text states it, null where it does not/)
+    expect(prompt).not.toMatch(/omit a key/i)
   })
 })
 
+/** A reply with every Known key: null unless given. */
+const facts = (stated: Record<string, string>): Record<string, string | null> =>
+  ({ ...Object.fromEntries(FIELD_KEYS.map((k) => [k, null])), ...stated })
+
 describe('runFactsExtract', () => {
-  it('returns only known keys with non-empty trimmed values', async () => {
-    const runner = {
-      complete: vi.fn(async () => ({ email: 'k@x.com', salary: ' R$ 18k ', github: '', ssn: '123' })),
-    } as unknown as CodexRunner
-    await expect(runFactsExtract(runner, 'CV', { model: 'gpt-5.6-sol' })).resolves.toEqual({ email: 'k@x.com', salary: 'R$ 18k' })
+  it('returns the stated keys with non-empty trimmed values, and stores nothing for a null key', async () => {
+    const provider = scriptedProvider({ tasks: { factsExtract: { reply: facts({ email: 'ada@example.com', salary: ' R$ 18k ', github: '' }) } } })
+    await expect(runFactsExtract(aiOn(provider, { models: { factsExtract: 'gpt-5.6-sol' } }), 'CV')).resolves.toEqual({ email: 'ada@example.com', salary: 'R$ 18k' })
+  })
+
+  it('fails as unusable output on a reply that leaves a key out, as the Resume stated nothing of it', async () => {
+    const { phone: _p, ...short } = facts({ email: 'ada@example.com' })
+    await expect(runFactsExtract(aiAnswering(short).ai, 'CV')).rejects.toMatchObject({ name: 'AiCallError', kind: 'invalid_output', task: 'factsExtract' })
+  })
+
+  it('fails as unusable output on a reply with a key outside the set', async () => {
+    await expect(runFactsExtract(aiAnswering(facts({ email: 'ada@example.com', ssn: '123' })).ai, 'CV')).rejects.toMatchObject({ kind: 'invalid_output' })
   })
 })
 
@@ -33,14 +48,18 @@ describe('the five new Known keys', () => {
     expect(prompt).toMatch(/currentCompany, currentTitle/)
   })
 
-  it('returns Values for the five keys when the Resume text holds them, and still drops a key outside the set', async () => {
-    const runner = {
-      complete: vi.fn(async () => ({
-        fullName: 'Ada Lovelace', location: 'London, UK', city: 'London', region: 'Greater London', country: 'United Kingdom',
-        currentCompany: ' Analytical Engines Ltd ', currentTitle: 'Mathematician', nationality: 'British',
-      })),
-    } as unknown as CodexRunner
-    await expect(runFactsExtract(runner, 'Ada Lovelace, Mathematician at Analytical Engines Ltd, London, United Kingdom', { model: 'gpt-6.1-sol' }))
+  it('returns Values for the five keys when the Resume text holds them', async () => {
+    const provider = scriptedProvider({
+      tasks: {
+        factsExtract: {
+          reply: facts({
+            fullName: 'Ada Lovelace', location: 'London, UK', city: 'London', region: 'Greater London', country: 'United Kingdom',
+            currentCompany: ' Analytical Engines Ltd ', currentTitle: 'Mathematician',
+          }),
+        },
+      },
+    })
+    await expect(runFactsExtract(aiOn(provider, { models: { factsExtract: 'gpt-6.1-sol' } }), 'Ada Lovelace, Mathematician at Analytical Engines Ltd, London, United Kingdom'))
       .resolves.toEqual({
         fullName: 'Ada Lovelace', location: 'London, UK', city: 'London', region: 'Greater London', country: 'United Kingdom',
         currentCompany: 'Analytical Engines Ltd', currentTitle: 'Mathematician',

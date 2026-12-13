@@ -1,10 +1,16 @@
-// Test-only. The Native host's entry for the browser test of an Application
-// email (spec #66): the shipped entry's wiring, with the fake Mail account
-// driver and the fake secret store in place of Gmail and the Keychain. It runs
-// the built host (host/dist) unchanged and passes the fakes to its start
-// function, so the product gains no test-only switch. It lives under
-// host/testing, outside the host's build, and its path holds the marker the
-// build proof greps host/dist for.
+// Test-only. The Native host's entry for every browser test: the shipped
+// entry's wiring, with the scripted fake Provider in place of both kinds of
+// Provider (spec #120), and the fake Mail account driver and the fake secret
+// store in place of Gmail and the Keychain (spec #66). It runs the built host
+// (host/dist) unchanged and passes the fakes to its start function, so the
+// product gains no test-only switch. It lives under host/testing, outside the
+// host's build, and its path holds the marker the build proof greps host/dist
+// for.
+//
+// JFF_FAKE_PROVIDER_SCRIPT, set when the process starts, is the path of a
+// JavaScript module whose default export is the fake Provider's script
+// (provider.d.mts). The test bridge writes it (e2e/hostBridge.ts). Only this
+// entry reads the variable.
 //
 // What the test reads back, written into JFF_HOME:
 //   jff-fake-mail-sent.jsonl  one line per email the fake driver sent, its
@@ -14,15 +20,13 @@
 // The test runs this file after `npm run build`; host/dist must exist.
 import { appendFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { HOME_DIR, loadConfig } from '../../dist/config.js'
 import { openDb } from '../../dist/db/repos.js'
-import { createClaudeRunner } from '../../dist/llm/claudeCli.js'
-import { createCodexRunner } from '../../dist/llm/codexCli.js'
-import { resolveModels } from '../../dist/llm/models.js'
 import { log } from '../../dist/log.js'
-import { realAuthCache, realFileExists, realProbeAuth, realProbeCodexAuth } from '../../dist/selfcheck.js'
 import { startHost } from '../../dist/startHost.js'
 import { createFakeMailDriver } from './driver.mjs'
+import { createFakeProvider } from './provider.mjs'
 import { createFakeSecretStore } from './secretStore.mjs'
 
 export const SENT_FILE = 'jff-fake-mail-sent.jsonl'
@@ -39,7 +43,18 @@ globalThis.fetch = async (input) => {
 process.on('uncaughtException', (e) => { log('error', 'uncaught', { message: String(e) }) })
 
 const config = loadConfig()
-const models = resolveModels(config.models)
+
+const scriptPath = process.env.JFF_FAKE_PROVIDER_SCRIPT ?? ''
+if (scriptPath === '') throw new Error('the test-only host needs JFF_FAKE_PROVIDER_SCRIPT: the path of the fake Provider\'s script module')
+const { default: script } = await import(pathToFileURL(scriptPath).href)
+
+/** Each kind of Provider is the scripted fake: the Native host builds one
+ *  for each Provider, and the first start creates one Provider of each kind,
+ *  since the fake reads as installed and signed in. A call the script does
+ *  not cover is logged, so the test's stderr names its Task. */
+const fakeProvider = () => createFakeProvider(script, {
+  onUncovered: (message) => log('error', 'the fake Provider was not scripted for a call', { message }),
+})
 
 const driver = createFakeMailDriver({
   onSend: (account, email) => {
@@ -55,22 +70,13 @@ const driver = createFakeMailDriver({
   },
 })
 
-log('info', 'test-only entry: fake Mail account driver and secret store')
+log('info', 'test-only entry: fake Provider, fake Mail account driver and secret store', { script: scriptPath })
 
 startHost({
   config,
-  models,
   openDb: (path) => openDb(path),
-  runner: createClaudeRunner({ claudePath: config.claudePath }),
-  codex: createCodexRunner({ codexPath: config.codexPath }),
+  drivers: { claude: fakeProvider, codex: fakeProvider },
   mail: { driver, secrets: createFakeSecretStore() },
-  selfCheckIo: {
-    fileExists: realFileExists,
-    probeAuth: realProbeAuth(config.claudePath, models.claudeAuthProbe),
-    probeCodexAuth: realProbeCodexAuth(config.codexPath, models.codexAuthProbe),
-    now: () => new Date(),
-    ...realAuthCache(config.authCachePath),
-  },
   input: process.stdin,
   output: process.stdout,
   exit: (code) => process.exit(code),

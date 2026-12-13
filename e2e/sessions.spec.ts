@@ -29,11 +29,11 @@ test.describe.configure({ timeout: 240_000 })
 
 const SELF_CHECK = {
   node: { ok: true, version: 'v20.0.0' },
-  claude: { ok: true, path: '(fake)', detail: 'found' },
-  auth: { ok: true, detail: 'logged in' },
-  codex: { ok: true, path: '(fake)', detail: 'found' },
-  codexAuth: { ok: true, detail: 'logged in' },
   db: { ok: true, path: '(fake)' },
+  providers: [
+    { id: 1, name: 'Claude Code', kind: 'claude', installed: true, signedIn: true, detail: 'signed in', accountType: null, plan: null },
+    { id: 2, name: 'Codex', kind: 'codex', installed: true, signedIn: true, detail: 'signed in', accountType: null, plan: null },
+  ],
 }
 
 interface BridgeReq { requestId: string; method: string; params: unknown }
@@ -109,7 +109,7 @@ const rowByLabel = (panel: Page, label: string) =>
 
 test('the onboarding gate blocks scanning until the real setup flow completes (O2/O3)', async () => {
   const fixtures = await startFixtureServer()
-  const host = await startHost({ mode: 'ok' })
+  const host = await startHost()
   const ext = await launchWithExtension()
   // NO seeding, on purpose: a fresh host home with an empty profile table and an
   // extension origin with no stored resume is exactly a first-run user.

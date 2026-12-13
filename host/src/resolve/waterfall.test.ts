@@ -1,13 +1,13 @@
-import { describe, it, expect, beforeEach, vi, type Mock } from 'vitest'
+import { describe, it, expect, beforeEach } from 'vitest'
 import type Database from 'better-sqlite3'
 import type { EnumField, Resolution } from '@jff/shared'
 import { openDb, setProfile, setAnswerBank, upsertAnswer, getAnswerById } from '../db/repos.js'
 import { resolveFirst, resolveMapping } from './waterfall.js'
-import { CodexError, type CodexRunner } from '../llm/codexCli.js'
 import type { MappingDecision } from '../llm/mapping.js'
+import { mappingReply, aiOn, scriptedProvider, type FakeProvider } from '../testing/fakeAi.js'
+import { aiAnswering } from '../testing/stubDriver.js'
 import { normalizeQuestion } from './normalize.js'
 
-const OPTS = { model: 'gpt-5.6-sol' }
 
 const field = (fid: number, label: string, extra: Partial<EnumField> = {}): EnumField => ({
   frameId: 0, fid, epoch: 5, label, name: null, idAttr: null, kind: 'text',
@@ -19,23 +19,14 @@ const input = (fields: EnumField[]) => ({
   hostname: 'boards.greenhouse.io', company: 'Acme', jobText: 'Senior engineer wanted.', fields,
 })
 
-/**
- * CodexRunner stubs whose mapping decisions are dictated by the test.
- * `complete` is GENERIC on CodexRunner and a plain `vi.fn` is not assignable to a
- * generic signature, so the stubs are cast once here and keep the `Mock` type for
- * call assertions. Do NOT "fix" this by making CodexRunner non-generic.
- */
-type StubRunner = CodexRunner & { complete: Mock }
+/** The fake Provider, its Mapping decisions dictated by the test. */
+const providerReturning = (decisions: Record<string, MappingDecision>): FakeProvider => scriptedProvider({
+  tasks: {
+    mapping: { reply: mappingReply(Object.entries(decisions).map(([ref, d]) => ({ ref, decision: d.decision, knownKey: d.knownKey, answerId: d.answerId }))) },
+  },
+})
 
-const runnerReturning = (decisions: Record<string, MappingDecision>): StubRunner => ({
-  complete: vi.fn(async () =>
-    Object.entries(decisions).map(([ref, d]) => ({ ref, decision: d.decision, knownKey: d.knownKey, answerId: d.answerId })),
-  ),
-} as unknown as StubRunner)
-
-const runnerThatThrows = (kind: 'rate_limit'): StubRunner => ({
-  complete: vi.fn(async () => { throw new CodexError(kind, 'limit') }),
-} as unknown as StubRunner)
+const providerFailing = (kind: 'rate_limit'): FakeProvider => scriptedProvider({ tasks: { mapping: { error: kind, message: 'limit' } } })
 
 let db: Database.Database
 
@@ -54,7 +45,8 @@ function first(fields: EnumField[]): (Resolution | typeof PENDING)[] {
 }
 
 /** The Mapping step (`resolve.mapping`) over the given Fields. */
-const mapped = (codex: CodexRunner, fields: EnumField[]) => resolveMapping({ db, codex, mappingOpts: OPTS }, input(fields))
+const mapped = (provider: FakeProvider, fields: EnumField[]) =>
+  resolveMapping({ db, ai: aiOn(provider, { models: { mapping: 'gpt-6.2-sol' } }), mappingTimeoutMs: 240_000 }, input(fields))
 
 beforeEach(() => {
   db = openDb(':memory:')
@@ -69,10 +61,10 @@ describe('tier 0 — EEO', () => {
   })
 
   it('never sends a demographic field to the LLM, even when the Mapping step is sent it', async () => {
-    const runner = runnerReturning({})
-    const r = await mapped(runner, [field(1, 'Gender', { demographic: true })])
+    const provider = providerReturning({})
+    const r = await mapped(provider, [field(1, 'Gender', { demographic: true })])
     expect(r.resolutions[0]).toMatchObject({ tier: 'skipped', value: null, reason: 'eeo' })
-    expect(runner.complete).not.toHaveBeenCalled()
+    expect(provider.calls).toEqual([])
   })
 })
 
@@ -119,16 +111,16 @@ describe('tier 3 — exact saved answers and the company-specificity guard', () 
     })
     const why = field(1, 'Why do you want to work here?')
     expect(first([why])).toEqual([PENDING])
-    const r = await mapped(runnerReturning({ '0:1': { decision: 'custom', knownKey: null, answerId: null } }), [why])
+    const r = await mapped(providerReturning({ '0:1': { decision: 'custom', knownKey: null, answerId: null } }), [why])
     expect(r.resolutions[0]).toMatchObject({ tier: 'needs_input', value: null, reason: 'custom' })
   })
 
   it('does not offer company_specific rows to the mapping call as candidates', async () => {
     upsertAnswer(db, { questionNormalized: 'why acme', questionRaw: 'Why Acme?', answer: 'secret', language: 'en', reusability: 'company_specific' })
     upsertAnswer(db, { questionNormalized: 'years of react', questionRaw: 'Years of React?', answer: '6', language: 'en', reusability: 'reusable' })
-    const runner = runnerReturning({ '0:1': { decision: 'custom', knownKey: null, answerId: null } })
-    await mapped(runner, [field(1, 'Describe a hard bug you fixed.')])
-    const prompt = runner.complete.mock.calls[0]![0] as string
+    const provider = providerReturning({ '0:1': { decision: 'custom', knownKey: null, answerId: null } })
+    await mapped(provider, [field(1, 'Describe a hard bug you fixed.')])
+    const prompt = provider.callsOf('mapping')[0]!.prompt
     expect(prompt).toContain('Years of React?')
     expect(prompt).not.toContain('Why Acme?')
     expect(prompt).not.toContain('secret')
@@ -138,21 +130,27 @@ describe('tier 3 — exact saved answers and the company-specificity guard', () 
 describe('tier 4 — LLM results are PROPOSED, never auto', () => {
   it('proposes a value for an LLM known_key with a stored value', async () => {
     const r = await mapped(
-      runnerReturning({ '0:1': { decision: 'known_key', knownKey: 'salary', answerId: null } }),
+      providerReturning({ '0:1': { decision: 'known_key', knownKey: 'salary', answerId: null } }),
       [field(1, 'What are your comp expectations for this role?')],
     )
     expect(r.resolutions[0]).toMatchObject({ tier: 'proposed', source: 'llm_key', key: 'salary', value: '18000 BRL per month' })
   })
 
   it('substitutes the DB value, never anything the model said', async () => {
-    const runner = { complete: vi.fn(async () => [{ ref: '0:1', decision: 'known_key', knownKey: 'salary', answerId: null, value: 'R$ 999.999' }]) } as unknown as StubRunner
-    const r = await mapped(runner, [field(1, 'Comp expectations?')])
+    const r = await mapped(providerReturning({ '0:1': { decision: 'known_key', knownKey: 'salary', answerId: null } }), [field(1, 'Comp expectations?')])
     expect(r.resolutions[0]!.value).toBe('18000 BRL per month')
+  })
+
+  it('takes nothing from a reply that carries a value beside the key, as it does not fit: the Field needs input', async () => {
+    const ai = aiAnswering({ entries: [{ ref: '0:1', decision: 'known_key', knownKey: 'salary', answerId: null, fieldClass: null, value: 'R$ 999.999' }] }).ai
+    const r = await resolveMapping({ db, ai, mappingTimeoutMs: 240_000 }, input([field(1, 'Comp expectations?')]))
+    expect(r.resolutions[0]).toMatchObject({ tier: 'needs_input', value: null })
+    expect(JSON.stringify(r)).not.toContain('999')
   })
 
   it('routes an LLM known_key with no stored value to needs-input', async () => {
     const r = await mapped(
-      runnerReturning({ '0:1': { decision: 'known_key', knownKey: 'notice', answerId: null } }),
+      providerReturning({ '0:1': { decision: 'known_key', knownKey: 'notice', answerId: null } }),
       [field(1, 'How soon could you join?')],
     )
     expect(r.resolutions[0]).toMatchObject({ tier: 'needs_input', reason: 'llm-key:notice:no-stored-value' })
@@ -161,7 +159,7 @@ describe('tier 4 — LLM results are PROPOSED, never auto', () => {
   it('proposes a reused reusable answer', async () => {
     const id = upsertAnswer(db, { questionNormalized: 'years of react', questionRaw: 'Years of React?', answer: '6 years', language: 'en', reusability: 'reusable' })
     const r = await mapped(
-      runnerReturning({ '0:1': { decision: 'reuse_answer', knownKey: null, answerId: id } }),
+      providerReturning({ '0:1': { decision: 'reuse_answer', knownKey: null, answerId: id } }),
       [field(1, 'React experience in years?')],
     )
     expect(r.resolutions[0]).toMatchObject({ tier: 'proposed', source: 'llm_reuse', value: '6 years', answerId: id })
@@ -170,7 +168,7 @@ describe('tier 4 — LLM results are PROPOSED, never auto', () => {
   it('refuses to reuse a company_specific answer even when the model points at it', async () => {
     const id = upsertAnswer(db, { questionNormalized: 'why acme', questionRaw: 'Why Acme?', answer: 'secret', language: 'en', reusability: 'company_specific' })
     const r = await mapped(
-      runnerReturning({ '0:1': { decision: 'reuse_answer', knownKey: null, answerId: id } }),
+      providerReturning({ '0:1': { decision: 'reuse_answer', knownKey: null, answerId: id } }),
       [field(1, 'Why do you want to join Acme?')],
     )
     // The refusal happens one layer UP, in validateMappingResponse: company_specific rows are
@@ -184,7 +182,7 @@ describe('tier 4 — LLM results are PROPOSED, never auto', () => {
 describe('tier 5 and failure modes', () => {
   it('resolves an LLM custom decision to needs-input with reason custom', async () => {
     const r = await mapped(
-      runnerReturning({ '0:1': { decision: 'custom', knownKey: null, answerId: null } }),
+      providerReturning({ '0:1': { decision: 'custom', knownKey: null, answerId: null } }),
       [field(1, 'Tell us about a hard technical decision.')],
     )
     expect(r.resolutions[0]).toMatchObject({ tier: 'needs_input', reason: 'custom', value: null })
@@ -195,28 +193,28 @@ describe('tier 5 and failure modes', () => {
     // never enters the LLM batch this test is exercising.
     const fields = [field(1, 'Anything else?'), field(2, 'What should we know about you?')]
     expect(first(fields)).toEqual([PENDING, PENDING])
-    const r = await mapped(runnerReturning({ '9:9': { decision: 'custom', knownKey: null, answerId: null } }), fields)
+    const r = await mapped(providerReturning({ '9:9': { decision: 'custom', knownKey: null, answerId: null } }), fields)
     expect(r.resolutions.every((x) => x.tier === 'needs_input')).toBe(true)
     expect(r.resolutions.every((x) => x.reason === 'llm-unavailable')).toBe(true)
   })
 
   it('reports a rate limit without throwing and leaves fields as needs-input', async () => {
-    const r = await mapped(runnerThatThrows('rate_limit'), [field(1, 'Anything else?')])
-    expect(r.llmError).toEqual({ kind: 'rate_limit', message: 'limit' })
+    const r = await mapped(providerFailing('rate_limit'), [field(1, 'Anything else?')])
+    expect(r.llmError).toEqual({ kind: 'rate_limit', message: 'limit', task: 'mapping', provider: { id: 2, name: 'Codex' } })
     expect(r.resolutions[0]).toMatchObject({ tier: 'needs_input', reason: 'llm-error:rate_limit' })
   })
 
   it('does not call the LLM at all when every field resolved deterministically', async () => {
     const fields = [field(1, 'E-mail'), field(2, 'First Name')]
     expect(resolveFirst(db, input(fields)).pending).toEqual([])
-    const runner = runnerReturning({})
-    await mapped(runner, fields)
-    expect(runner.complete).not.toHaveBeenCalled()
+    const provider = providerReturning({})
+    await mapped(provider, fields)
+    expect(provider.calls).toEqual([])
   })
 
   it('echoes the request epoch on both steps so the panel can reject a stale reply', async () => {
     expect(resolveFirst(db, input([field(1, 'E-mail')])).epoch).toBe(5)
-    const r = await mapped(runnerReturning({}), [field(1, 'E-mail')])
+    const r = await mapped(providerReturning({}), [field(1, 'E-mail')])
     expect(r.epoch).toBe(5)
   })
 })
@@ -268,7 +266,7 @@ describe('B5a/B5c — recall correctness', () => {
     })
     const join = field(1, 'How soon could you join?')
     expect(first([join])).toEqual([PENDING])
-    const r = await mapped(runnerReturning({ '0:1': { decision: 'known_key', knownKey: 'notice', answerId: null } }), [join])
+    const r = await mapped(providerReturning({ '0:1': { decision: 'known_key', knownKey: 'notice', answerId: null } }), [join])
     expect(r.resolutions[0]).toMatchObject({ tier: 'needs_input', key: 'notice', reason: 'llm-key:notice:no-stored-value' })
   })
 })

@@ -1,5 +1,6 @@
-import { describe, it, expect, vi } from 'vitest'
-import type { ClaudeRunner } from './claudeCli.js'
+import { describe, it, expect } from 'vitest'
+import { aiOn, scriptedProvider } from '../testing/fakeAi.js'
+import { aiAnswering } from '../testing/stubDriver.js'
 import { SAVED_ANSWERS_MAX, buildGenerationPrompt, buildProfileSummary, sanitizeDraft, runGeneration, savedAnswerLines } from './generate.js'
 
 const input = {
@@ -42,6 +43,12 @@ describe('buildGenerationPrompt', () => {
     expect(prompt).toMatch(/never invent/i)
     expect(prompt).toMatch(/say what is missing plainly in one sentence/i)
     expect(prompt).toMatch(/refusing a subjective question is forbidden/i)
+  })
+
+  it('asks for the missing-fact line always, null when nothing is missing', () => {
+    expect(prompt).toContain('Set "missing" to null when the draft is fully supported.')
+    expect(prompt).toContain('Return {"draft": "...", "missing": "..."}, with "missing" null when nothing is missing.')
+    expect(prompt).not.toMatch(/Leave "missing" out/)
   })
 
   it('forbids spaced em-dashes', () => {
@@ -131,13 +138,22 @@ describe('sanitizeDraft', () => {
 
 describe('runGeneration', () => {
   it('returns the sanitized draft, with no gap when the writer named none', async () => {
-    const runner = { complete: vi.fn(async () => ({ draft: 'I ship payments infra — reliably.' })) } as unknown as ClaudeRunner
-    await expect(runGeneration(runner, input, { model: 'claude-opus-5' })).resolves.toEqual({ draft: 'I ship payments infra, reliably.', missing: null })
+    const provider = scriptedProvider({ tasks: { generate: { reply: { draft: 'I ship payments infra — reliably.', missing: null } } } })
+    await expect(runGeneration(aiOn(provider, { models: { generate: 'claude-opus-5' } }), input)).resolves.toEqual({ draft: 'I ship payments infra, reliably.', missing: null, model: 'claude-opus-5' })
   })
 
-  it('propagates a claude failure to the caller rather than inventing a draft', async () => {
-    const runner = { complete: vi.fn(async () => { throw new Error('boom') }) } as unknown as ClaudeRunner
-    await expect(runGeneration(runner, input, { model: 'claude-opus-5' })).rejects.toThrow('boom')
+  it('returns the gap the writer named, as one line', async () => {
+    const provider = scriptedProvider({ tasks: { generate: { reply: { draft: 'I cannot say.', missing: 'Which  versions of Node\nthe candidate shipped' } } } })
+    await expect(runGeneration(aiOn(provider), input)).resolves.toMatchObject({ missing: 'Which versions of Node the candidate shipped' })
+  })
+
+  it('fails as unusable output when the reply leaves the missing-fact line out', async () => {
+    await expect(runGeneration(aiAnswering({ draft: 'I ship payments infra.' }).ai, input)).rejects.toMatchObject({ kind: 'invalid_output', task: 'generate' })
+  })
+
+  it('propagates a writer failure to the caller rather than inventing a draft', async () => {
+    const provider = scriptedProvider({ tasks: { generate: { error: 'process', message: 'boom' } } })
+    await expect(runGeneration(aiOn(provider, { models: { generate: 'claude-opus-5' } }), input)).rejects.toThrow('boom')
   })
 })
 

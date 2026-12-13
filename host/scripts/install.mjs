@@ -5,6 +5,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import { homedir } from 'node:os'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { checkClis, findClis, shellLookup } from '../dist/install/findClis.js'
 import { buildNativeManifest, buildWrapperScript, nativeManifestPath } from '../dist/install/templates.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -19,31 +20,15 @@ if (!Number.isFinite(major) || major < 20) {
   process.exit(1)
 }
 
-// 2) claude: resolve through a login shell, since this script may run from one.
-let claudePath = ''
-try {
-  claudePath = execFileSync('/bin/sh', ['-lc', 'command -v claude'], { encoding: 'utf8' }).trim()
-} catch {
-  claudePath = ''
+// 2) the CLIs: each resolved through a login shell, since this script may run
+// from one and the wrapper pins a minimal PATH. One is enough (spec #120): the
+// first start creates a Provider for each one found and signed in.
+const clis = checkClis(findClis(shellLookup((command) => execFileSync('/bin/sh', ['-lc', command], { encoding: 'utf8' }))))
+if (clis.error !== null) {
+  console.error(clis.error)
+  process.exit(clis.exitCode)
 }
-if (claudePath === '') {
-  console.error('Could not find the `claude` CLI on PATH. Install it, then re-run this script.')
-  process.exit(1)
-}
-
-// 2b) codex: same treatment. The wrapper pins a minimal PATH, so a bare
-// `codex` is not resolvable from the Chrome-spawned host — and facts
-// extraction, mapping and the draft review all run on it now.
-let codexPath = ''
-try {
-  codexPath = execFileSync('/bin/sh', ['-lc', 'command -v codex'], { encoding: 'utf8' }).trim()
-} catch {
-  codexPath = ''
-}
-if (codexPath === '') {
-  console.error('Could not find the `codex` CLI on PATH. Install it, then re-run this script.')
-  process.exit(1)
-}
+for (const note of clis.notes) console.warn(note)
 
 // 3) the built host entry point must exist
 const entryPath = resolve(hostRoot, 'dist/index.js')
@@ -70,17 +55,17 @@ mkdirSync(dirname(wrapperPath), { recursive: true })
 writeFileSync(wrapperPath, buildWrapperScript({ nodePath, entryPath }))
 chmodSync(wrapperPath, 0o755)
 
-// 6) write the host config (claude path + db path)
+// 6) write the host config: the path of each CLI found, as its bootstrap
+// path, and the database path
 const homeDir = resolve(homedir(), '.job-form-filler')
 mkdirSync(homeDir, { recursive: true })
-// Keep any hand-written keys (notably `models`) rather than clobbering them.
+// Keep any hand-written keys, and the path of a CLI not found this time.
 const configPath = resolve(homeDir, 'config.json')
 let existing = {}
 try { existing = JSON.parse(readFileSync(configPath, 'utf8')) } catch { existing = {} }
 writeFileSync(configPath, JSON.stringify({
   ...existing,
-  claudePath,
-  codexPath,
+  ...clis.paths,
   dbPath: resolve(homeDir, 'db.sqlite'),
 }, null, 2) + '\n')
 
@@ -91,12 +76,12 @@ writeFileSync(manifestPath, buildNativeManifest({ wrapperPath, extensionId }))
 
 console.log('job-form-filler host installed.')
 console.log(`  node        ${nodePath} (${process.version})`)
-console.log(`  claude      ${claudePath}`)
-console.log(`  codex       ${codexPath}`)
+console.log(`  claude      ${clis.paths.claudePath ?? 'not found'}`)
+console.log(`  codex       ${clis.paths.codexPath ?? 'not found'}`)
 console.log(`  wrapper     ${wrapperPath}`)
 console.log(`  db          ${resolve(homeDir, 'db.sqlite')}`)
 console.log(`  chrome      ${manifestPath}`)
 console.log(`  extension   ${extensionId}`)
 console.log('')
 console.log('Next: fully quit and reopen Chrome, load extension/dist as an unpacked extension,')
-console.log('then open the side panel and confirm the self-check banner is green.')
+console.log('then open the side panel and confirm the self-check banner names your Provider.')

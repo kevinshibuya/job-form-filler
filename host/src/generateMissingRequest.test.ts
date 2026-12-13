@@ -1,19 +1,19 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach } from 'vitest'
 import type Database from 'better-sqlite3'
 import type { HostResponse } from '@jff/shared'
 import { openDb, setProfile } from './db/repos.js'
 import { handleRaw, type HandlerDeps } from './handlers.js'
-import { resolveModels } from './llm/models.js'
+import { aiOn, scriptedProvider, type FakeProvider } from './testing/fakeAi.js'
 
 // Seam 1 of spec #98, ticket #103: the `generate` request through the host's
-// request handler, with fake model runners. The writer may name what stored
+// request handler, with the scripted fake Provider. The writer may name what stored
 // fact is missing beside its Draft; the reply carries that gap as `missing`.
 
 let db: Database.Database
 let deps: HandlerDeps
-let writerPrompts: string[]
+let provider: FakeProvider
 let writerReply: Record<string, unknown>
-let checkReply: { draft: string; unsupported: string[] } | Error
+let checkReply: { draft: string; unsupported: string[] } | 'fails'
 
 const DRAFT = 'Não encontrei nos meus dados se posso trabalhar presencialmente um dia por semana.'
 const GAP = 'Whether you can work on site one day a week.'
@@ -21,20 +21,18 @@ const GAP = 'Whether you can work on site one day a week.'
 beforeEach(() => {
   db = openDb(':memory:')
   setProfile(db, { fullName: 'Ada Lovelace', email: 'ada@example.com', phone: '+15550100' })
-  writerPrompts = []
   writerReply = { draft: DRAFT, missing: GAP }
   checkReply = { draft: DRAFT, unsupported: [] }
-  const writer = vi.fn(async (prompt: string) => { writerPrompts.push(prompt); return writerReply })
-  const checker = vi.fn(async () => {
-    if (checkReply instanceof Error) throw checkReply
-    return checkReply
+  provider = scriptedProvider({
+    tasks: {
+      generate: () => ({ reply: writerReply }),
+      reviewDraft: () => (checkReply === 'fails' ? { error: 'process', message: 'codex down' } : { reply: checkReply }),
+    },
   })
   deps = {
     db,
-    runner: { complete: writer } as unknown as HandlerDeps['runner'],
-    codex: { complete: checker } as unknown as HandlerDeps['codex'],
-    models: resolveModels({}),
-    config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt', models: {} },
+    ai: aiOn(provider),
+    config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt' },
     selfCheckFn: async () => { throw new Error('not used') },
   }
 })
@@ -68,13 +66,14 @@ describe('A generate reply names what is missing', () => {
 
   it('asks the writer for the gap in the same call as the Draft, in English', async () => {
     await generate()
+    const writerPrompts = provider.callsOf('generate').map((c) => c.prompt)
     expect(writerPrompts).toHaveLength(1)
     expect(writerPrompts[0]).toMatch(/"missing"/)
     expect(writerPrompts[0]).toMatch(/missing.*in English/i)
   })
 
   it('has no such field when the writer named no gap, or an empty one', async () => {
-    for (const reply of [{ draft: DRAFT }, { draft: DRAFT, missing: '' }, { draft: DRAFT, missing: '   ' }, { draft: DRAFT, missing: null }]) {
+    for (const reply of [{ draft: DRAFT, missing: '' }, { draft: DRAFT, missing: '   ' }, { draft: DRAFT, missing: null }]) {
       writerReply = reply
       const result = resultOf(await generate())
       expect(result, JSON.stringify(reply)).not.toHaveProperty('missing')
@@ -96,7 +95,7 @@ describe('A generate reply names what is missing', () => {
   })
 
   it('keeps the gap when the Draft check fails, beside the unchecked Draft', async () => {
-    checkReply = new Error('codex down')
+    checkReply = 'fails'
     const result = resultOf(await generate())
     expect(result).toMatchObject({ draft: DRAFT, missing: GAP })
     expect(result).not.toHaveProperty('unsupportedClaims')

@@ -1,13 +1,13 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach } from 'vitest'
 import type Database from 'better-sqlite3'
 import type { EnumField, FieldHandle, Resolution, WidgetKind } from '@jff/shared'
 import { openDb, saveLearnedMapping, setAnswerBank, setProfile, upsertAnswer } from '../db/repos.js'
 import { handleRequest, type HandlerDeps } from '../handlers.js'
-import { resolveModels } from '../llm/models.js'
+import { mappingReply, aiOn, scriptedProvider, type FakeProvider } from '../testing/fakeAi.js'
 import { normalizeQuestion } from './normalize.js'
 
 // Every test here sends the Resolution requests through the host's request
-// handler, with a real in-memory database and a fake Mapping runner. A recognizer
+// handler, with a real in-memory database and the scripted fake Provider. A recognizer
 // hit, a Saved answer match, a Skipped Field and a Value already on the page are
 // asserted on `resolve.first`; what Mapping decides, and what it was asked, on
 // `resolve.mapping`. What is asserted is what the panel would receive.
@@ -16,7 +16,7 @@ type Decision = { decision: 'known_key' | 'reuse_answer' | 'custom'; knownKey?: 
 
 let db: Database.Database
 let deps: HandlerDeps
-let mapping: ReturnType<typeof vi.fn>
+let provider: FakeProvider
 let decide: (ref: string) => Decision
 
 const ADA = {
@@ -30,20 +30,18 @@ beforeEach(() => {
   setProfile(db, ADA)
   setAnswerBank(db, { workAuth: '["gb"]', pronouns: 'she/her' })
   decide = () => ({ decision: 'custom' })
-  mapping = vi.fn(async (prompt: string) => {
+  const mapping = (prompt: string) => {
     const refs = [...prompt.matchAll(/^- ref=(\S+)/gm)].map((m) => m[1]!)
     return refs.map((ref) => {
       const d = decide(ref)
       return { ref, decision: d.decision, knownKey: d.knownKey ?? null, answerId: d.answerId ?? null }
     })
-  })
-  const unused = { complete: vi.fn(async () => { throw new Error('claude is not part of Resolution') }) }
+  }
+  provider = scriptedProvider({ tasks: { mapping: ({ prompt }) => ({ reply: mappingReply(mapping(prompt)) }) } })
   deps = {
     db,
-    runner: unused as unknown as HandlerDeps['runner'],
-    codex: { complete: mapping } as unknown as HandlerDeps['codex'],
-    models: resolveModels({}),
-    config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt', models: {} },
+    ai: aiOn(provider),
+    config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt' },
     selfCheckFn: async () => { throw new Error('not used') },
   }
 })
@@ -85,7 +83,7 @@ async function mapped(...fields: EnumField[]): Promise<Resolution[]> {
   return (await send<{ resolutions: Resolution[] }>('resolve.mapping', fields)).resolutions
 }
 
-const mappingPrompt = (): string => (mapping.mock.calls[0]?.[0] as string | undefined) ?? ''
+const mappingPrompt = (): string => provider.callsOf('mapping')[0]?.prompt ?? ''
 const refOf = (f: EnumField): string => `${f.frameId}:${f.fid}`
 
 const TEXT_CONTROLS: WidgetKind[] = ['text', 'textarea']
@@ -104,17 +102,17 @@ describe('a Known key answers only a Control that can hold its Value', () => {
 
   it('a link, phone or text key answers no choice Control, and the Field goes to Mapping instead', async () => {
     for (const kind of CHOICE_CONTROLS) {
-      mapping.mockClear()
+      provider.calls.splice(0)
       const fields = [
         field('LinkedIn', kind, { options: ['LinkedIn', 'Referral', 'Other'] }),
         field('Phone', kind, { options: ['Mobile', 'Home'] }),
         field('Email', kind, { options: YES_NO }),
       ]
       expect(await first(...fields)).toEqual([PENDING, PENDING, PENDING])
-      expect(mapping).not.toHaveBeenCalled()
+      expect(provider.callsOf('mapping')).toEqual([])
       const out = await mapped(...fields)
       for (const r of out) expect(r).toMatchObject({ tier: 'needs_input', key: null, value: null })
-      expect(mapping).toHaveBeenCalledTimes(1)
+      expect(provider.callsOf('mapping')).toHaveLength(1)
       for (const f of fields) expect(mappingPrompt()).toContain(`ref=${refOf(f)} kind=${kind}`)
     }
   })
@@ -166,7 +164,7 @@ describe('a Known key answers only a Control that can hold its Value', () => {
     })
     const [r] = await first(field('Are you based in London?', 'choice', { options: YES_NO }))
     expect(r).toMatchObject({ tier: 'auto', source: 'saved_answer', key: null, value: 'No' })
-    expect(mapping).not.toHaveBeenCalled()
+    expect(provider.callsOf('mapping')).toEqual([])
   })
 
   it('a learned mapping on the wrong Control is refused the same way', async () => {
@@ -235,19 +233,19 @@ describe('a lone checkbox is a Consent checkbox', () => {
   it('a checkbox labelled "LinkedIn" resolves as Needs input with no Known key and no Value', async () => {
     const [r] = await first(field('LinkedIn', 'checkbox', { name: 'source', required: true }))
     expect(r).toMatchObject({ tier: 'needs_input', key: null, value: null, source: null })
-    expect(mapping).not.toHaveBeenCalled()
+    expect(provider.callsOf('mapping')).toEqual([])
   })
 
   it('a lone checkbox whose text mentions email resolves as Needs input with no Known key', async () => {
     const [r] = await first(field('I agree Acme may send me news about open roles by phone and email.', 'checkbox'))
     expect(r).toMatchObject({ tier: 'needs_input', key: null, value: null })
-    expect(mapping).not.toHaveBeenCalled()
+    expect(provider.callsOf('mapping')).toEqual([])
   })
 
   it('a required lone checkbox flagged as demographic resolves as Needs input, not Skipped', async () => {
     const [r] = await first(field('I consent to Acme processing my self-identification answers.', 'checkbox', { required: true, demographic: true }))
     expect(r).toMatchObject({ tier: 'needs_input', key: null, value: null })
-    expect(mapping).not.toHaveBeenCalled()
+    expect(provider.callsOf('mapping')).toEqual([])
   })
 
   it('a Consent checkbox already ticked on the page is still Needs input', async () => {
@@ -269,7 +267,7 @@ describe('a checkbox group takes only the pronouns Known key', () => {
   it('a pronoun checkbox group with an Option equal to the stored pronouns is filled with that Option', async () => {
     const [r] = await first(field('Pronouns', 'checkboxgroup', { options: ['He/him', 'She/Her', 'They/them'] }))
     expect(r).toMatchObject({ tier: 'auto', source: 'answer_bank', key: 'pronouns', value: 'She/Her' })
-    expect(mapping).not.toHaveBeenCalled()
+    expect(provider.callsOf('mapping')).toEqual([])
   })
 
   it('a pronoun checkbox group with no equal Option goes to Mapping, told its Control kind and Options', async () => {

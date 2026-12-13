@@ -50,7 +50,7 @@ After a scan. The green banner is the self-check: host reachable, both CLIs foun
 
 ![Side panel with a drafted answer to "Describe a hard bug you fixed", filled on the page](docs/readme/draft.png)
 
-A drafted answer after Generate with AI and Fill. The text here comes from the fake `claude` in `e2e/bin`, which the screenshot run uses in place of a real model.
+A drafted answer after Generate with AI and Fill. The text here comes from the scripted fake Provider, which the screenshot run uses in place of a real model.
 
 ![Onboarding form in the side panel asking for a resume, name, email and phone before scanning](docs/readme/onboarding.png)
 
@@ -66,8 +66,8 @@ All four images on this page come from `npm run readme:shots`, which drives the 
 | Package manager | npm with workspaces (checked here on 11.7.0) |
 | Operating system | macOS only: the installer writes Chrome's native-messaging manifest under `~/Library/Application Support/Google/Chrome` |
 | Browser | Google Chrome, with the extension loaded unpacked |
-| External services | The `claude` and `codex` CLIs, installed and signed in |
-| Paid keys | No API key. The two CLIs run on whatever accounts they are signed in to |
+| External services | The `claude` CLI, the `codex` CLI, or both, installed and signed in. One is enough |
+| Paid keys | No API key. Each CLI runs on whatever account it is signed in to |
 | Ports | None. The extension talks to the helper over stdio; the browser tests bind a random localhost port |
 | Time to first run | A few minutes for `npm i` and the build. Not timed on an idle machine |
 
@@ -96,19 +96,21 @@ npm run build
 
 Expect: the last line is `✓ built in`, and `extension/dist/manifest.json` exists.
 
-4. Register the native host with Chrome. It writes `~/.job-form-filler/config.json`, a wrapper script in `host/bin/`, and Chrome's manifest for `com.kevin.jobformfiller`. Run from a shell where `command -v claude` and `command -v codex` both print a path. This check ran it with `HOME` pointed at a scratch directory, so no real Chrome profile was touched.
+4. Register the native host with Chrome. It writes `~/.job-form-filler/config.json`, a wrapper script in `host/bin/`, and Chrome's manifest for `com.kevin.jobformfiller`. Run from a shell where `command -v claude` or `command -v codex` prints a path: one CLI is enough, and the installer names the one it did not find. It fails only when it finds neither. This check ran it with `HOME` pointed at a scratch directory, so no real Chrome profile was touched.
 
 ```bash
 npm run install-host -w @jff/host
 ```
 
-Expect: `job-form-filler host installed.`, then the paths of node, claude, codex, the wrapper, the database and the Chrome manifest, and `extension   oigkjociebfhgldfhijgdilhijkeamfb`.
+Expect: `job-form-filler host installed.`, then the paths of node, claude and codex (`not found` for a CLI you do not have), the wrapper, the database and the Chrome manifest, and `extension   oigkjociebfhgldfhijgdilhijkeamfb`.
+
+On its first start the host creates one Provider for each CLI it finds installed and signed in at the paths the installer wrote. A CLI that is installed but signed out gets none, and the host log says so: sign in, then add it in the settings page.
 
 5. Load the extension. Quit Chrome fully and reopen it, since Chrome reads native-messaging manifests at startup. Open `chrome://extensions`, turn on Developer mode, click Load unpacked and pick `extension/dist`. Then open a job application and click the toolbar icon.
 
 Not run here: this step needs a person at a real Chrome window, and this check stayed away from every real Chrome profile.
 
-Expect: the extension card shows the id `oigkjociebfhgldfhijgdilhijkeamfb`, and the side panel shows `Host ready. Node v…, claude and codex found, both signed in.`
+Expect: the extension card shows the id `oigkjociebfhgldfhijgdilhijkeamfb`, and the side panel shows `Host ready. Node v…, <your Providers> signed in.`, naming each Provider the tool found. A Provider that is not working gets a note under that line; with none working, the banner says so and links to the Providers settings.
 
 ### Check it works
 
@@ -118,7 +120,7 @@ npm test
 
 Expect: `Test Files  53 passed (53)` and `Tests  866 passed (866)`.
 
-The browser tests need Playwright's Chromium once, then drive a headless Chromium with the extension and a real host process wired to fake CLIs:
+The browser tests need Playwright's Chromium once, then drive a headless Chromium with the extension and a real host process whose AI calls a scripted fake Provider answers, so neither CLI needs to be installed:
 
 ```bash
 npx playwright install chromium
@@ -160,15 +162,15 @@ The ATS is read from the page address: the hosted board's domain, or a `gh_jid` 
 | --- | --- | --- | --- |
 | `JFF_HOME` | Optional | Directory the host reads `config.json` from and keeps its database and log in. Default `~/.job-form-filler`. The installer ignores it | Any writable directory path |
 | `JFF_TEST_SEAM` | Optional, build time | `1` builds the test seam the browser tests drive. Never use it for a real install | `1` or unset |
-| `JFF_FAKE_CLAUDE_MODE` | Optional, tests only | Mode of the fake `claude` in `e2e/bin`: `ok`, `salary`, `not_authed`, `rate_limit`, `garbage` | One of those values |
-| `JFF_FAKE_CODEX_MODE` | Optional, tests only | Mode of the fake `codex` in `e2e/bin`: `ok`, `not_authed`, `rate_limit`, `timeout` | One of those values |
+| `JFF_FAKE_PROVIDER_SCRIPT` | Optional, tests only | Path of the module whose default export is the scripted fake Provider's script. Only the browser tests' host entry, `host/testing/jffFakeMail/host.mjs`, reads it, and the browser tests set it themselves. The shipped host ignores it | A path to a JavaScript module |
 
-Per-task model ids can be overridden under `models` in `~/.job-form-filler/config.json`; the defaults live in `host/src/llm/models.ts`.
+`~/.job-form-filler/config.json` holds the path of each CLI the first start looks for, the project notes paths and the database path. A `models` entry in it is ignored, with a warning in the host log: each Task runs on a default worked out from the Providers that exist, in `host/src/providerDefaults.ts`.
 
 ### If it fails
 
 - The panel says `Local host unreachable`. The manifest is missing, the extension id does not match, or Chrome was not restarted. Re-run step 4, then quit and reopen Chrome.
-- The banner says `claude CLI not found at the configured path`. `~/.job-form-filler/config.json` has a wrong `claudePath`. Re-run step 4 from a shell where `command -v claude` prints a path. The same holds for `codex`.
+- The banner says `claude CLI not found at the configured path`. The Claude Code Provider's binary path is wrong. Change it in the settings page. The same holds for `codex`.
+- The banner says `no codex Provider`. The first start found no signed-in `codex` CLI. Sign in to it, then add it in the settings page, or keep working on the other Provider.
 - Unit tests fail in files you did not touch, and different ones each run. That is machine load on wall-clock timeouts. Re-run the failing file on its own on an idle machine before investigating.
 
 For agents: the working rules are in [CLAUDE.md](CLAUDE.md) and the vocabulary is in [GLOSSARY.md](GLOSSARY.md).
@@ -210,7 +212,7 @@ flowchart LR
 | `host/src/db/` | SQLite schema and repositories |
 | `host/scripts/install.mjs` | Installer: wrapper script, host config, Chrome manifest |
 | `shared/src/` | Message schemas in zod, the twenty-three Known keys, text normalisation |
-| `e2e/` | Playwright specs, fake `claude` and `codex`, fixture forms |
+| `e2e/` | Playwright specs, the bridge that starts the host on the fake Provider, fixture forms |
 | `scripts/` | The private-data guard, the capture sanitiser and the live probe |
 | `docs/` | ADRs, specs, plans, and the README image script |
 

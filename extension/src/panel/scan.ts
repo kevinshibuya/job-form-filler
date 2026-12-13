@@ -1,7 +1,7 @@
 import {
   ACCOMMODATION_REASON, asksAboutAccommodation, atsIdOf, atsModule, JOB_TEXT_MAX, JOB_TEXT_MIN, JobTextReplySchema,
   type ApplyAddressCandidate, type AtsModule, type FoundAddress, type JobTextReply, type JobTextSource, type AtsOrGeneric, type CityParts, type ContentMessage, type EnumField, type FieldHandle, type FillReport,
-  type HostErrorKind, type PhoneParts, type Resolution, type ResolveFirstResult, type ResolveMappingResult,
+  type HostError, type PhoneParts, type Resolution, type ResolveFirstResult, type ResolveMappingResult,
 } from '@jff/shared'
 import { mergeCandidates } from './applyAddressCandidates'
 import { guessScanCompany } from './company'
@@ -203,7 +203,7 @@ export interface ScanOutcome {
   jobTextSpot: string | null
   /** Spec #66: the page's Apply address candidates, merged from every frame. */
   candidates: ApplyAddressCandidate[]
-  llmError: { kind: HostErrorKind; message: string } | null
+  llmError: HostError | null
   frameReports: FrameReport[]
 }
 
@@ -664,14 +664,17 @@ async function fillAuto(
 export const MAPPING_LOST = 'mapping-lost'
 
 /** What `runMapping` needs: the host, the scan's own relay, and the page context. */
-export type MappingDeps = Pick<ScanDeps, 'port' | 'sendToTab' | 'hostname' | 'url' | 'company'>
+export type MappingDeps = Pick<ScanDeps, 'port' | 'sendToTab' | 'hostname' | 'url' | 'company'> & {
+  /** The Session the Scan belongs to (spec #120): Mapping's AI call is logged against it. */
+  sessionId?: string
+}
 
 /** The second step's result, merged by the caller onto the first step's rows. */
 export interface MappingOutcome {
   /** One per pending Field the host answered, Needs input on a failure. */
   resolutions: Resolution[]
   fill: CollectedFill
-  llmError: { kind: HostErrorKind; message: string } | null
+  llmError: HostError | null
   /** Frames a Mapping Fill could not reach. */
   frameReports: FrameReport[]
 }
@@ -691,7 +694,7 @@ export async function runMapping(
 ): Promise<MappingOutcome | null> {
   // A question about accommodation needs keeps its own reason on a row the
   // host never decided, so Generation stays off it (ADR 0014).
-  const failed = (llmError: { kind: HostErrorKind; message: string }): MappingOutcome => ({
+  const failed = (llmError: HostError): MappingOutcome => ({
     resolutions: scan.pending.map((f) => ({
       handle: { frameId: f.frameId, fid: f.fid, epoch: f.epoch },
       tier: 'needs_input', value: null, source: null, key: null, answerId: null,
@@ -709,6 +712,7 @@ export async function runMapping(
       jobText: scan.jobText,
       fields: scan.pending,
       ats: scan.ats,
+      ...(deps.sessionId === undefined ? {} : { sessionId: deps.sessionId }),
     })
   } catch (e) {
     return isCurrent() ? failed({ kind: 'unreachable', message: e instanceof Error ? e.message : String(e) }) : null

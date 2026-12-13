@@ -6,7 +6,9 @@ import { FieldRow, WaitingRow } from './FieldRow'
 import { offersGeneration } from './generationOffer'
 import { buildRows, refOf, type Row } from './group'
 import { captureFrame, captureRequest, heldValues } from './capture'
-import { createHostPort, ERROR_COPY, hostErrorText, type HostPort } from './port'
+import { createHostPort, ERROR_COPY, hostErrorText, watchAiCalls, type HostPort, type WatchedPort } from './port'
+import { UsageStrip } from './UsageStrip'
+import { readGenerateReply } from './generateReply'
 import { profileCompleteness, type Completeness } from './completeness'
 import { OnboardingView } from './OnboardingView'
 import { ProfileEditor } from './ProfileEditor'
@@ -30,6 +32,7 @@ import { ScanStatus, type ScanCounts, type ScanUiState } from './ScanStatus'
 import { buildSaveItems, mergeStoredSnapshots, type StoredSnapshot } from './save'
 import { createNavSignals, NAV_FALLBACK_DEDUPE_MS, type NavEvent } from './navSignals'
 import { openPanelTabIds } from './openPanels'
+import { createSessionRecorder } from './sessionRecord'
 import { createSessionStore, draftGaps, keptProseAnswers, mergeMapping, newSession, projectAnswers, rememberAnswer, SESSION_SAVE_DEBOUNCE_MS, settleWaiting, type Session, type SessionStore } from './sessions'
 import { placeOf, registrableDomain, sameApplication } from './site'
 import { detectSubmission } from './submission'
@@ -331,6 +334,9 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
   /* -------------------------------------------------- panel-global UI state */
 
   const [check, setCheck] = useState<SelfCheck | null>(null)
+  /** The port as the Usage strip listens to it (ticket #134): the same one
+   *  every request goes through, set once the panel has connected. */
+  const [watchedPort, setWatchedPort] = useState<WatchedPort | null>(null)
   const [hostError, setHostError] = useState<string | null>(null)
   const [booted, setBooted] = useState(false)
   const [scanNonce, setScanNonce] = useState(0)
@@ -416,6 +422,19 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
     })
   }
   const store = storeRef.current
+
+  /** The Session's record at the Native host (spec #120): sent at the start
+   *  and whenever what it holds changes, from every write of this panel's
+   *  store. No port yet: the record waits for the next write. */
+  const recorderRef = useRef<ReturnType<typeof createSessionRecorder> | null>(null)
+  if (recorderRef.current === null) {
+    recorderRef.current = createSessionRecorder(async (params) => {
+      const port = portRef.current
+      if (port === null) return false
+      return (await port.request('session.record', params)).ok
+    })
+  }
+  const recorder = recorderRef.current
 
   /** Panel-wide, strictly increasing. Starts at 1 so it never collides with
    *  `promptDismissedGen`'s -1 sentinel. */
@@ -652,8 +671,11 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
   /* ------------------------------------------------------------- lifecycle */
 
   useEffect(() => {
-    const port = createHostPort()
+    // Every request goes through the one port that says when an AI call
+    // happened, so the Usage strip learns of each without the senders' help.
+    const port = watchAiCalls(createHostPort())
     portRef.current = port
+    setWatchedPort(port)
     port.onDisconnect(() => setHostError(ERROR_COPY.unreachable))
     void port.request<SelfCheck>('selfCheck', {}).then((r) => {
       if (r.ok) setCheck(r.result)
@@ -908,6 +930,10 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
     setScanStatus(written.lastOutcome)
   }), [])
 
+  // Every row this panel writes is a Session as it now stands; the recorder
+  // sends its record when that record changed.
+  useEffect(() => store.onWrite((_tabId, written) => { recorder.observe(written) }), [])
+
   useEffect(() => () => { mountedRef.current = false }, [])
 
   /* --------------------------------------------------------------- actions */
@@ -1148,6 +1174,9 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
       // swap is not that — the results are still true of tab 7, so they go to
       // tab 7's row instead of the screen.
       if (!alive(sc)) return
+      // The Session this Scan belongs to: every AI call it leads to is logged
+      // against its id (spec #120).
+      const sessionId = ownedSession()?.id
       const first = settleFill(out.resolutions, out.fill)
       // Precedence: captcha > empty > llm failure > done. A captcha'd page may
       // also be field-less; the captcha is the actionable fact.
@@ -1220,7 +1249,7 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
       if (autoPick.params !== null) void pickAfterRevisit(sc, autoPick.params)
       if (out.llmError !== null) setHostError(hostErrorText(out.llmError))
       const pickStillCurrent = (): boolean => mountedRef.current && alive(sc) && rt.epoch === out.epoch
-      runPicks(target, sc.gen, picksOwed(out.resolutions, out.fields, out.fill), pickStillCurrent)
+      runPicks(target, sc.gen, picksOwed(out.resolutions, out.fields, out.fill), pickStillCurrent, sessionId)
       // The second step runs OUTSIDE the scan latch: it is not awaited here, so
       // the latch frees as soon as this scan's first step has settled, and a
       // newer Scan starts without waiting on Mapping.
@@ -1230,6 +1259,7 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
         void (async () => {
           const mapped = await runMapping({
             port, sendToTab: (frameId, message) => sendToTab(target, frameId, message), hostname, url, company: out.company,
+            ...(sessionId === undefined ? {} : { sessionId }),
           }, out, isCurrent)
           // Dropped by the epoch the Scan carries: a newer Scan owns the rows.
           if (mapped === null || !isCurrent()) return
@@ -1258,7 +1288,7 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
           })
           const shownAfterMapping = recounted.outcome
           if (shownAfterMapping !== null && inScope(sc)) { lastOutcomeRef.current = shownAfterMapping; setScanStatus(shownAfterMapping) }
-          runPicks(target, sc.gen, picksOwed(mapped.resolutions, out.pending, mapped.fill), isCurrent)
+          runPicks(target, sc.gen, picksOwed(mapped.resolutions, out.pending, mapped.fill), isCurrent, sessionId)
           if (mapped.llmError !== null && inScope(sc)) setHostError(hostErrorText(mapped.llmError))
         })().catch(swallow).finally(() => {
           if (rt.mappingEpoch === out.epoch) rt.mappingEpoch = null
@@ -1441,10 +1471,10 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
    * miss and the picker while the model runs. A pick whose Scan is no longer
    * current lands nowhere.
    */
-  const runPicks = (target: number, gen: number, owed: PickRequest[], stillCurrent: () => boolean): void => {
+  const runPicks = (target: number, gen: number, owed: PickRequest[], stillCurrent: () => boolean, sessionId: string | undefined): void => {
     for (const req of owed) {
       void (async () => {
-        const outcome = await requestPick(portRef.current, req)
+        const outcome = await requestPick(portRef.current, req, sessionId)
         if (!stillCurrent()) return
         await landPickOn({ target, gen }, req, outcome)
       })().catch(swallow)
@@ -1491,7 +1521,7 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
         await settleMiss(sc, row, 'Accept', out)
         const owed = pickOwed(row.resolution, row.field, out, value)
         if (owed === null) return
-        const outcome = await requestPick(portRef.current, owed)
+        const outcome = await requestPick(portRef.current, owed, sessionRef.current?.id)
         if (!alive(sc)) return
         await landPickOn(sc, owed, outcome)
         return
@@ -1558,7 +1588,7 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
         // asked then. Not awaited: the row shows the miss and its Options while
         // the model runs.
         const owed = row.resolution.reason === NO_MATCH ? null : pickOwed(row.resolution, row.field, out, value)
-        if (owed !== null) runPicks(sc.target, sc.gen, [owed], () => mountedRef.current && alive(sc))
+        if (owed !== null) runPicks(sc.target, sc.gen, [owed], () => mountedRef.current && alive(sc), sessionRef.current?.id)
         return
       }
       const { committed } = out
@@ -1615,12 +1645,13 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
     const row = main.find((r) => r.ref === ref && offersGeneration(r))  // foreign rows never generate
     const port = portRef.current
     const sc = scopeNow()
-    if (row === undefined || port === null || sc === null || generatingRefs.has(ref)) return 'skipped'
+    const owner = sessionRef.current
+    if (row === undefined || port === null || sc === null || owner === null || generatingRefs.has(ref)) return 'skipped'
     // Same rule as Accept/Fill: a draft answering a DEAD page's question must
     // never land in edits (spec D3).
     setGeneratingRefs((s) => new Set(s).add(ref))
     try {
-      const r = await port.request<{ draft: string; unsupportedClaims?: string[]; model?: string; missing?: string }>('generate', {
+      const r = await port.request<unknown>('generate', {
         handle: row.resolution.handle,
         questionRaw: row.field.label ?? '',
         description: row.field.description,
@@ -1630,35 +1661,45 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
         // The row's label picks the writer's rules; a row Mapping left
         // without one is drafted as a personal fact (spec #98).
         fieldClass: row.resolution.fieldClass ?? 'personal_fact',
+        // The Session the Draft is for, and whether the row already holds a
+        // Draft this one replaces (ticket #133).
+        sessionId: owner.id,
+        regeneration: owner.generatedRefs.includes(ref),
       })
       // Only the OWNING session's death aborts a draft — a tab switch just means
       // it settles into storage. Two rows on two sessions can be generating at
       // once and their drafts must never cross.
       if (!alive(sc)) return 'aborted'
-      if (r.ok) {
-        const draft = r.result.draft
-        const unsupported = r.result.unsupportedClaims ?? []
-        // The Session records which model wrote each Draft (spec #66).
-        const model = typeof r.result.model === 'string' ? r.result.model : null
-        // The gap the writer named rides with the Draft on the question's
-        // record, and a new Draft replaces it (ticket #103).
-        const missing = typeof r.result.missing === 'string' && r.result.missing.trim() !== '' ? r.result.missing : undefined
-        // S4: a settled draft is carried with provenance 'generated', which is
-        // what re-enters generatedRefs on the next step. Its Draft check
-        // warning replaces whatever the row's previous Draft carried.
-        await applyToSession(sc.target, sc.gen, (s) => {
-          const { [ref]: _previous, ...draftWarnings } = s.draftWarnings
-          return rememberAnswer({
-            ...s,
-            edits: { ...s.edits, [ref]: draft },
-            generatedRefs: s.generatedRefs.includes(ref) ? s.generatedRefs : [...s.generatedRefs, ref],
-            draftWarnings: unsupported.length === 0 ? draftWarnings : { ...draftWarnings, [ref]: unsupported },
-          }, ref, draft, 'generated', model, missing)
-        })
-        return 'ok'
+      if (!r.ok) {
+        setHostError(hostErrorText(r.error))
+        return r.error.kind
       }
-      setHostError(hostErrorText(r.error))
-      return r.error.kind
+      // Parsed whole, so why a Draft check did not run is kept (ticket #129).
+      const reply = readGenerateReply(r.result)
+      if (reply === null) {
+        setHostError(hostErrorText({ kind: 'invalid_output', message: 'the Draft came back malformed' }))
+        return 'invalid_output'
+      }
+      const draft = reply.draft
+      const unsupported = reply.unsupportedClaims ?? []
+      // The Session records which model wrote each Draft (spec #66).
+      const model = reply.model ?? null
+      // The gap the writer named rides with the Draft on the question's
+      // record, and a new Draft replaces it (ticket #103).
+      const missing = reply.missing !== undefined && reply.missing.trim() !== '' ? reply.missing : undefined
+      // S4: a settled draft is carried with provenance 'generated', which is
+      // what re-enters generatedRefs on the next step. Its Draft check
+      // warning replaces whatever the row's previous Draft carried.
+      await applyToSession(sc.target, sc.gen, (s) => {
+        const { [ref]: _previous, ...draftWarnings } = s.draftWarnings
+        return rememberAnswer({
+          ...s,
+          edits: { ...s.edits, [ref]: draft },
+          generatedRefs: s.generatedRefs.includes(ref) ? s.generatedRefs : [...s.generatedRefs, ref],
+          draftWarnings: unsupported.length === 0 ? draftWarnings : { ...draftWarnings, [ref]: unsupported },
+        }, ref, draft, 'generated', model, missing)
+      })
+      return 'ok'
     } finally {
       setGeneratingRefs((s) => { const next = new Set(s); next.delete(ref); return next })
     }
@@ -1677,7 +1718,7 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
     && !generatedRefs.includes(r.ref)
     && !generatingRefs.has(r.ref))
 
-  const TERMINAL_GENERATE_KINDS: ReadonlySet<string> = new Set(['not_installed', 'not_authed', 'rate_limit'])
+  const TERMINAL_GENERATE_KINDS: ReadonlySet<string> = new Set(['not_installed', 'not_authed', 'rate_limit', 'no_provider'])
 
   /** Mirror per-session batch state into the runtime, and onto the screen only
    *  while that session is the one being displayed. */
@@ -2256,6 +2297,8 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
         ...(s.mailHandover === null
           ? { channel: 'form', proseAnswers: keptProseAnswers(s) }
           : { channel: 'email', email: s.mailHandover }),
+        // The mark ends this Session as applied, in the same transaction.
+        sessionId: s.id,
       })
       if (!r.ok) { setHostError(hostErrorText(r.error)); return }
       await endSession(target)
@@ -2323,6 +2366,7 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
         // have gone out while the panel was gone.
         resend: abandonAttempt !== null || (s.revisitPassed && !s.sendIssued),
         abandonAttempt,
+        sessionId: s.id,
       }
       const requestId = crypto.randomUUID()
       setSendUnknown(null)
@@ -2395,6 +2439,7 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
         aiDrafted: email.aiDrafted,
         edited: email.edited,
         model: email.model,
+        sessionId: s.id,
       }
       const r = await port.request('mail.send.arrived', params)
       if (!r.ok) { setArrivedError(r.error.message.trim() === '' ? ERROR_COPY[r.error.kind] : r.error.message); return }
@@ -2412,6 +2457,9 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
   const onDiscard = async (): Promise<void> => {
     const s = sessionRef.current
     if (s === null) return
+    // The Native host records the Session as discarded (spec #120). A
+    // discard it never heard of leaves the Session with no end: abandoned.
+    void portRef.current?.request('session.discard', { id: s.id }).catch(swallow)
     await endSession(s.tabId)
   }
 
@@ -2967,6 +3015,9 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
           )}
             </>
           )}
+
+      {/* Usage and Limit windows (ticket #134) block nothing above them. */}
+      {watchedPort !== null && <UsageStrip port={watchedPort} sessionId={session?.id ?? null} />}
     </main>
   )
 }

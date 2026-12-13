@@ -1,7 +1,9 @@
-import { z } from 'zod'
+import { z } from 'zod/v3'
 import { CityPartsSchema, EnumFieldSchema, FieldClassSchema, FieldHandleSchema, PhonePartsSchema, ResolutionSchema } from './field.js'
 import { FIELD_KEYS } from './keys.js'
 import { CaptureSaveParamsSchema } from './capture.js'
+import { AssignmentSetParamsSchema, ProviderAddParamsSchema, ProviderEditParamsSchema, ProviderIdSchema, ProviderKindSchema } from './providers.js'
+import { TaskSchema } from './tasks.js'
 
 // Re-exported so `./messages.js` alone carries the field-identity types it
 // builds its request/response schemas from (see shared/src/messages.test.ts).
@@ -12,9 +14,61 @@ export { EnumFieldSchema, FieldHandleSchema, ResolutionSchema } from './field.js
 export const HOST_ERROR_KINDS = [
   'not_installed', 'not_authed', 'rate_limit', 'timeout',
   'process', 'invalid_output', 'db', 'bad_request', 'unreachable',
+  // A Task with no Provider to run on (spec #120).
+  'no_provider',
 ] as const
 export const HostErrorKindSchema = z.enum(HOST_ERROR_KINDS)
 export type HostErrorKind = z.infer<typeof HostErrorKindSchema>
+
+/** The Provider a failed AI call ran on, by its id and its name. */
+export const FailedProviderSchema = z.object({ id: ProviderIdSchema, name: z.string() })
+export type FailedProvider = z.infer<typeof FailedProviderSchema>
+
+/**
+ * A failed AI call, described the same way wherever it surfaces (spec #120,
+ * ticket #129): its error kind, a message, the Task, and the Provider it ran
+ * on. The Provider is null only when the Task had none to run on.
+ */
+export const AiFailureSchema = z.object({
+  kind: HostErrorKindSchema,
+  message: z.string(),
+  task: TaskSchema,
+  provider: FailedProviderSchema.nullable(),
+})
+export type AiFailure = z.infer<typeof AiFailureSchema>
+
+/**
+ * A failed request's error, and the error Mapping embeds in a resolve result.
+ * An AI call's failure adds its Task and Provider, as an AiFailure has them;
+ * any other failure carries neither.
+ */
+/**
+ * A Session's durable id (spec #120): the Side panel gives it when the
+ * Session starts and keeps it in the tab's Session. The Native host keys the
+ * Session's record by it.
+ */
+export const SessionIdSchema = z.string().min(1).max(100)
+export type SessionId = z.infer<typeof SessionIdSchema>
+
+/**
+ * What a request that makes an AI call inside a Session carries (spec #120,
+ * ticket #133): the Session's id, so each AI call it makes is logged against
+ * it. A request with none, such as Onboarding's fact extraction, logs its AI
+ * calls outside a Session.
+ */
+const inSession = { sessionId: SessionIdSchema.optional() }
+
+/** A writer's request says whether it asks for a Draft in place of one the
+ *  Field's row, or the Application email, already holds (ticket #133). */
+const regenerationMark = { regeneration: z.boolean().optional() }
+
+export const HostErrorSchema = z.object({
+  kind: HostErrorKindSchema,
+  message: z.string(),
+  task: TaskSchema.optional(),
+  provider: FailedProviderSchema.nullable().optional(),
+})
+export type HostError = z.infer<typeof HostErrorSchema>
 
 export const SavedQaSchema = z.object({
   id: z.number().int(),
@@ -50,6 +104,7 @@ export const ResolveParamsSchema = z.object({
    *  branches on nothing. Optional, and any string, so a panel and a host a
    *  release apart still talk; an absent one reads as `generic`. */
   ats: z.string().min(1).max(64).optional(),
+  ...inSession,
 })
 export type ResolveParams = z.infer<typeof ResolveParamsSchema>
 
@@ -57,6 +112,7 @@ export const OptionPickParamsSchema = z.object({
   label: z.string(),
   value: z.string().min(1),
   options: z.array(z.string()).min(1),
+  ...inSession,
 })
 export type OptionPickParams = z.infer<typeof OptionPickParamsSchema>
 
@@ -149,6 +205,7 @@ export const ApplyAddressPickParamsSchema = z.object({
   title: z.string().nullable(),
   company: z.string().nullable(),
   jobText: z.string(),
+  ...inSession,
 })
 export type ApplyAddressPickParams = z.infer<typeof ApplyAddressPickParamsSchema>
 
@@ -198,6 +255,8 @@ export const EmailDraftParamsSchema = z.object({
   cvText: z.string().optional(),
   language: EmailLanguageSchema.optional(),
   instruction: z.string().max(EMAIL_INSTRUCTION_MAX).optional(),
+  ...inSession,
+  ...regenerationMark,
 })
 export type EmailDraftParams = z.infer<typeof EmailDraftParamsSchema>
 
@@ -218,8 +277,26 @@ export const EmailDraftResultSchema = z.object({
   missingLinks: z.array(EmailLinkKeySchema),
   unsupportedClaims: z.array(z.string()),
   unchecked: z.boolean(),
+  /** Why the Draft check did not run, with its Provider: set exactly when
+   *  `unchecked` is (ticket #129). Absent on a Draft kept before it was. */
+  checkFailure: AiFailureSchema.optional(),
 })
 export type EmailDraftResult = z.infer<typeof EmailDraftResultSchema>
+
+/**
+ * The reply to `generate`: the Draft, the model that wrote it, the sentences
+ * the Draft check flagged, the gap the writer named, and, when the Draft
+ * check did not run, why, with its Provider (ADR 0004: the Draft ships
+ * unchecked). Each optional part is absent when there is none.
+ */
+export const GenerateResultSchema = z.object({
+  draft: z.string(),
+  model: z.string(),
+  unsupportedClaims: z.array(z.string()).optional(),
+  missing: z.string().optional(),
+  checkFailure: AiFailureSchema.optional(),
+})
+export type GenerateResult = z.infer<typeof GenerateResultSchema>
 
 /** How an Application email left: sent through the tool, or handed to the
  *  user's mail app by "Open in my mail app". */
@@ -280,6 +357,65 @@ export const AppliedTextsSchema = z.object({
   emails: z.array(ApplicationEmailSchema),
 })
 export type AppliedTexts = z.infer<typeof AppliedTextsSchema>
+
+/** How a Session ended. A record with none is abandoned, unless it is still open. */
+export const SESSION_ENDS = ['applied', 'discarded'] as const
+export const SessionEndSchema = z.enum(SESSION_ENDS)
+export type SessionEnd = z.infer<typeof SessionEndSchema>
+
+/**
+ * `session.record` (spec #120): the Side panel's Session as the Native host
+ * keeps it, sent when the Session starts and again when its Company, ATS or
+ * channel changes. An upsert by id: a field the request does not carry keeps
+ * its stored value. `startedAt` is ISO time; `url` is the address the Session
+ * started on, from which the Native host works out the Canonical URL. Once the
+ * Session has ended, only the Company and the title change.
+ */
+export const SessionRecordParamsSchema = z.object({
+  id: SessionIdSchema,
+  startedAt: z.string().datetime().optional(),
+  url: z.string().min(1).optional(),
+  title: z.string().nullable().optional(),
+  company: z.string().nullable().optional(),
+  ats: z.string().min(1).max(64).optional(),
+  channel: AppliedChannelSchema.optional(),
+}).strict()
+export type SessionRecordParams = z.infer<typeof SessionRecordParamsSchema>
+
+/** A Session's record as the Native host holds it. `ended` and `endedAt` are
+ *  null while it has no recorded end. */
+export const SessionRecordSchema = z.object({
+  id: SessionIdSchema,
+  startedAt: z.string(),
+  url: z.string().nullable(),
+  canonicalUrl: z.string().nullable(),
+  title: z.string().nullable(),
+  company: z.string().nullable(),
+  ats: z.string().nullable(),
+  channel: AppliedChannelSchema,
+  ended: SessionEndSchema.nullable(),
+  endedAt: z.string().nullable(),
+})
+export type SessionRecord = z.infer<typeof SessionRecordSchema>
+
+/** One model's tokens in a Session (ticket #133): input read uncached, input
+ *  read from cache, and output, summed over its AI calls. A count no AI call
+ *  reported adds nothing. */
+export const ModelTokensSchema = z.object({
+  model: z.string(),
+  input: z.number().int().nonnegative(),
+  cached: z.number().int().nonnegative(),
+  output: z.number().int().nonnegative(),
+})
+export type ModelTokens = z.infer<typeof ModelTokensSchema>
+
+/** The reply to `usage.session`: the Session's tokens per model, and how many
+ *  AI calls it made, failed ones included. */
+export const SessionUsageSchema = z.object({
+  models: z.array(ModelTokensSchema),
+  aiCalls: z.number().int().nonnegative(),
+})
+export type SessionUsage = z.infer<typeof SessionUsageSchema>
 
 /* ------------------------------------------------------------ Mail account */
 
@@ -390,6 +526,9 @@ export const MailSendParamsSchema = z.object({
    *  the started attempt the user gave up on. It is abandoned before this
    *  Send looks for one. */
   abandonAttempt: z.string().min(1).nullable(),
+  /** The Session the Send belongs to (spec #120): a Send that goes out
+   *  records it as applied in the same transaction. */
+  sessionId: SessionIdSchema.optional(),
 }).strict()
 export type MailSendParams = z.infer<typeof MailSendParamsSchema>
 
@@ -440,6 +579,9 @@ export const MailSendArrivedParamsSchema = z.object({
   aiDrafted: z.boolean(),
   edited: z.boolean(),
   model: z.string().nullable(),
+  /** The Session the Send belonged to (spec #120), recorded as applied in
+   *  the same transaction. */
+  sessionId: SessionIdSchema.optional(),
 }).strict()
 export type MailSendArrivedParams = z.infer<typeof MailSendArrivedParamsSchema>
 
@@ -486,6 +628,8 @@ export const HostRequestSchema = z.discriminatedUnion('method', [
       // The row's label from its Resolution: which rules the writer follows.
       // A request without one is drafted as a personal fact (spec #98).
       fieldClass: FieldClassSchema.optional(),
+      ...inSession,
+      ...regenerationMark,
       // Strict: Generation for a Prose Field takes no instruction (spec #66),
       // so a request that carries one is refused, not quietly trimmed.
     }).strict(),
@@ -533,6 +677,9 @@ export const HostRequestSchema = z.discriminatedUnion('method', [
       channel: AppliedChannelSchema.optional(),
       proseAnswers: z.array(KeptProseAnswerSchema).optional(),
       email: HandedOverEmailSchema.optional(),
+      // The Session the mark ends (spec #120), recorded as applied in the
+      // same transaction. A mark with none records no Session.
+      sessionId: SessionIdSchema.optional(),
     }).refine((p) => p.email === undefined || p.channel !== 'form', 'a mark with an Application email goes by email'),
   }),
   // `applyAddresses` (spec #66): the page's candidate addresses. The reply
@@ -543,6 +690,31 @@ export const HostRequestSchema = z.discriminatedUnion('method', [
     params: z.object({ url: z.string().min(1), applyAddresses: z.array(z.string()).optional() }),
   }),
   z.object({ requestId: z.string().min(1), method: z.literal('applied.list'), params: z.object({}).passthrough() }),
+  // A Session's record (spec #120): an upsert by id, sent at the start and
+  // when the Company, the ATS or the channel changes. A discard is its own
+  // request; closing the tab reports nothing.
+  z.object({ requestId: z.string().min(1), method: z.literal('session.record'), params: SessionRecordParamsSchema }),
+  z.object({ requestId: z.string().min(1), method: z.literal('session.discard'), params: z.object({ id: SessionIdSchema }).strict() }),
+  // A Session's Usage (ticket #133): its tokens per model and its AI calls.
+  z.object({ requestId: z.string().min(1), method: z.literal('usage.session'), params: z.object({ id: SessionIdSchema }).strict() }),
+  // Every Provider's Limit windows (ticket #134), read now. A reading that
+  // fails or takes too long is that Provider's unavailable, never the request's.
+  z.object({ requestId: z.string().min(1), method: z.literal('limits.list'), params: z.object({}).passthrough() }),
+  // Providers (spec #120, ticket #127): list, add, edit and remove. The list
+  // also answers the bootstrap path of each kind. Add and edit answer the
+  // Provider as it now stands.
+  z.object({ requestId: z.string().min(1), method: z.literal('providers.list'), params: z.object({}).passthrough() }),
+  z.object({ requestId: z.string().min(1), method: z.literal('providers.add'), params: ProviderAddParamsSchema }),
+  z.object({ requestId: z.string().min(1), method: z.literal('providers.edit'), params: ProviderEditParamsSchema }),
+  z.object({ requestId: z.string().min(1), method: z.literal('providers.remove'), params: z.object({ id: ProviderIdSchema }).strict() }),
+  // A Provider's models, live from its driver, each with its efforts (ticket #129).
+  z.object({ requestId: z.string().min(1), method: z.literal('providers.models'), params: z.object({ id: ProviderIdSchema }).strict() }),
+  // Model assignments (ticket #129): every Task's effective assignment, marked
+  // default or chosen; set one; put one back on its default. Set and reset
+  // answer the Task's assignment as it now stands.
+  z.object({ requestId: z.string().min(1), method: z.literal('assignments.list'), params: z.object({}).passthrough() }),
+  z.object({ requestId: z.string().min(1), method: z.literal('assignments.set'), params: AssignmentSetParamsSchema }),
+  z.object({ requestId: z.string().min(1), method: z.literal('assignments.reset'), params: z.object({ task: TaskSchema }).strict() }),
   // One Applied job's stored texts, read when the user opens it (spec #66).
   z.object({ requestId: z.string().min(1), method: z.literal('applied.get'), params: z.object({ id: z.number().int().positive() }) }),
   // A Capture (spec #41): the cleaned page and what the Scan decided, written
@@ -575,23 +747,42 @@ export const HostRequestSchema = z.discriminatedUnion('method', [
 export type HostRequest = z.infer<typeof HostRequestSchema>
 export type HostMethod = HostRequest['method']
 
+/** One Provider as the Self-check found it (spec #120, decision 57): read
+ *  from its account, never from an AI call. A Provider works when it is both
+ *  installed and signed in; the detail line says what is wrong when it is not.
+ *  The account's type and plan are null when the driver does not know them. */
+export const SelfCheckProviderSchema = z.object({
+  id: ProviderIdSchema,
+  name: z.string(),
+  kind: ProviderKindSchema,
+  installed: z.boolean(),
+  signedIn: z.boolean(),
+  detail: z.string(),
+  accountType: z.string().nullable(),
+  plan: z.string().nullable(),
+})
+export type SelfCheckProvider = z.infer<typeof SelfCheckProviderSchema>
+
 export const SelfCheckSchema = z.object({
   node: z.object({ ok: z.boolean(), version: z.string() }),
-  claude: z.object({ ok: z.boolean(), path: z.string(), detail: z.string() }),
-  auth: z.object({ ok: z.boolean(), detail: z.string() }),
-  codex: z.object({ ok: z.boolean(), path: z.string(), detail: z.string() }),
-  codexAuth: z.object({ ok: z.boolean(), detail: z.string() }),
   // detail: why the database is not usable, when the host knows (a file from a
   // newer version of the tool). Absent on older hosts.
   db: z.object({ ok: z.boolean(), path: z.string(), detail: z.string().optional() }),
+  /** Every Provider, in the order they were created. */
+  providers: z.array(SelfCheckProviderSchema),
 })
 export type SelfCheck = z.infer<typeof SelfCheckSchema>
 
+/** On the response to a request that can make an AI call: how many it made,
+ *  each attempt that reached a Provider counted (ticket #133). */
+const aiCallCount = { aiCalls: z.number().int().nonnegative().optional() }
+
 export const HostResponseSchema = z.union([
-  z.object({ requestId: z.string(), ok: z.literal(true), result: z.unknown() }),
+  z.object({ requestId: z.string(), ok: z.literal(true), result: z.unknown(), ...aiCallCount }),
   z.object({
     requestId: z.string(), ok: z.literal(false),
-    error: z.object({ kind: HostErrorKindSchema, message: z.string() }),
+    error: HostErrorSchema,
+    ...aiCallCount,
   }),
 ])
 export type HostResponse = z.infer<typeof HostResponseSchema>
@@ -614,9 +805,10 @@ export const ResolveResultSchema = z.object({
   resolutions: z.array(ResolutionSchema),
   /**
    * Set when the batched mapping call failed. Every unresolved field is already
-   * needs-input; this only tells the panel WHICH banner to show.
+   * needs-input; this only tells the panel WHICH banner to show. An AI call's
+   * failure names its Task and its Provider (ticket #129).
    */
-  llmError: z.object({ kind: HostErrorKindSchema, message: z.string() }).nullable(),
+  llmError: HostErrorSchema.nullable(),
 })
 export type ResolveResult = z.infer<typeof ResolveResultSchema>
 

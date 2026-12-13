@@ -1,5 +1,6 @@
-import { describe, it, expect, vi } from 'vitest'
-import type { CodexRunner } from './codexCli.js'
+import { describe, it, expect } from 'vitest'
+import { aiOn, scriptedProvider } from '../testing/fakeAi.js'
+import { aiAnswering } from '../testing/stubDriver.js'
 import { buildOptionPickPrompt, runOptionPick, validateOptionPick } from './optionPick.js'
 
 const input = {
@@ -8,10 +9,7 @@ const input = {
   options: ['Yes, I am open to relocating', 'No, I prefer to stay'],
 }
 
-const runnerReplying = (reply: unknown) => {
-  const complete = vi.fn(async (_prompt: string, _schema?: unknown, _opts?: unknown): Promise<unknown> => reply)
-  return { runner: { complete } as unknown as CodexRunner, complete }
-}
+const providerReplying = (reply: unknown) => scriptedProvider({ tasks: { optionPick: { reply } } })
 
 describe('the Option pick prompt', () => {
   it('carries the label, the stored Value and every Option with its position', () => {
@@ -43,30 +41,41 @@ describe('validateOptionPick', () => {
     expect(validateOptionPick({ position: -1 }, 2)).toBeNull()
   })
 
-  it('answers none for a reply that is not a position', () => {
-    expect(validateOptionPick({ position: 'Yes, I am open to relocating' }, 2)).toBeNull()
-    expect(validateOptionPick({ position: 0.5 }, 2)).toBeNull()
-    expect(validateOptionPick({ value: 'Yes' }, 2)).toBeNull()
-    expect(validateOptionPick('Yes', 2)).toBeNull()
-    expect(validateOptionPick(null, 2)).toBeNull()
+})
+
+describe('an Option pick reply that does not fit its schema answers none', () => {
+  it.each([
+    ['an Option\'s text for a position', { position: 'Yes, I am open to relocating' }],
+    ['a fraction', { position: 0.5 }],
+    ['an Option\'s text under another name', { position: 0, value: 'Yes' }],
+    ['no position', { value: 'Yes' }],
+    ['a bare string', 'Yes'],
+    ['null', null],
+  ])('%s', async (_name, reply) => {
+    const { ai, driver } = aiAnswering(reply)
+    expect(await runOptionPick(ai, input)).toBeNull()
+    expect(driver.calls).toHaveLength(1)
+  })
+
+  it('while the same reply in its shape is read', async () => {
+    expect(await runOptionPick(aiAnswering({ position: 0 }).ai, input)).toBe(0)
   })
 })
 
 describe('runOptionPick', () => {
-  it('sends the prompt to the runner under the given model and answers the position', async () => {
-    const { runner, complete } = runnerReplying({ position: 0 })
-    expect(await runOptionPick(runner, input, { model: 'gpt-6.1-sol' })).toBe(0)
-    expect(complete).toHaveBeenCalledTimes(1)
-    expect(complete.mock.calls[0]![2]).toMatchObject({ model: 'gpt-6.1-sol' })
+  it('sends the prompt as an Option pick under the given model and answers the position', async () => {
+    const provider = providerReplying({ position: 0 })
+    expect(await runOptionPick(aiOn(provider, { models: { optionPick: 'gpt-6.1-sol' } }), input)).toBe(0)
+    expect(provider.calls).toHaveLength(1)
+    expect(provider.calls[0]).toMatchObject({ task: 'optionPick', model: 'gpt-6.1-sol' })
   })
 
   it('answers none for a reply pointing outside the Options', async () => {
-    const { runner } = runnerReplying({ position: 7 })
-    expect(await runOptionPick(runner, input, { model: 'm' })).toBeNull()
+    expect(await runOptionPick(aiOn(providerReplying({ position: 7 }), { models: { optionPick: 'm' } }), input)).toBeNull()
   })
 
-  it('lets a runner failure through, so the caller can say the pick failed', async () => {
-    const complete = vi.fn(async () => { throw new Error('boom') })
-    await expect(runOptionPick({ complete } as unknown as CodexRunner, input, { model: 'm' })).rejects.toThrow('boom')
+  it('lets a failed call through, so the caller can say the pick failed', async () => {
+    const provider = scriptedProvider({ tasks: { optionPick: { error: 'process', message: 'boom' } } })
+    await expect(runOptionPick(aiOn(provider, { models: { optionPick: 'm' } }), input)).rejects.toThrow('boom')
   })
 })

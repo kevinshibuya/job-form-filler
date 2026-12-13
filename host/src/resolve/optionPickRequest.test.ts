@@ -1,27 +1,23 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach } from 'vitest'
 import type Database from 'better-sqlite3'
 import type { HostRequest, HostResponse } from '@jff/shared'
 import { openDb, setAnswerBank, setProfile } from '../db/repos.js'
 import { handleRequest, type HandlerDeps } from '../handlers.js'
-import { CodexError } from '../llm/codexCli.js'
-import { resolveModels } from '../llm/models.js'
+import { aiAnswering } from '../testing/stubDriver.js'
+import { aiOn, scriptedProvider, type FakeProvider } from '../testing/fakeAi.js'
 
 // Ticket #31 at seam 2 of spec #6: the `option.pick` request goes through the
-// host's request handler with a real in-memory database and fake model
-// runners. What is asserted is what the request answers and what the model
-// was shown.
-
-const claudeComplete = vi.fn(async (_prompt: string, _schema?: unknown, _opts?: unknown): Promise<unknown> => ({ draft: 'x' }))
-const codexComplete = vi.fn(async (_prompt: string, _schema?: unknown, _opts?: unknown): Promise<unknown> => ({ position: null }))
+// host's request handler with a real in-memory database and the scripted
+// fake Provider. What is asserted is what the request answers and what the
+// model was shown.
 
 let db: Database.Database
 let deps: HandlerDeps
+let provider: FakeProvider
 
 beforeEach(() => {
   db = openDb(':memory:')
-  claudeComplete.mockClear()
-  codexComplete.mockReset()
-  codexComplete.mockImplementation(async () => ({ position: null }))
+  provider = scriptedProvider({ tasks: { optionPick: { reply: { position: null } } } })
   setProfile(db, {
     firstName: 'Ada', lastName: 'Lovelace', email: 'ada@example.com', phone: '+15550100',
     city: 'Paris', country: 'France', linkedin: 'https://linkedin.com/in/ada',
@@ -29,10 +25,8 @@ beforeEach(() => {
   setAnswerBank(db, { relocate: 'Yes' })
   deps = {
     db,
-    runner: { complete: claudeComplete } as unknown as HandlerDeps['runner'],
-    codex: { complete: codexComplete } as unknown as HandlerDeps['codex'],
-    models: resolveModels({ optionPick: 'gpt-pick-test' }),
-    config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt', models: {} },
+    ai: aiOn(provider, { models: { optionPick: 'gpt-pick-test' } }),
+    config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt' },
     selfCheckFn: async () => { throw new Error('not used') },
   }
 })
@@ -44,11 +38,11 @@ async function pick(params: { label: string; value: string; options: string[] })
   return handleRequest(deps, { requestId: crypto.randomUUID(), method: 'option.pick', params } as HostRequest)
 }
 
-const promptSent = (): string => codexComplete.mock.calls[0]![0]
+const promptSent = (): string => provider.callsOf('optionPick')[0]!.prompt
 
 describe('option.pick', () => {
   it('answers with the position of the Option the model pointed at, and nothing else', async () => {
-    codexComplete.mockImplementation(async () => ({ position: 1, value: 'Yes, definitely', text: 'I would love to move' }))
+    provider.script.tasks = { optionPick: { reply: { position: 1 } } }
     const r = await pick(RELOCATE)
     expect(r).toMatchObject({ ok: true })
     if (!r.ok) throw new Error('failed')
@@ -67,8 +61,10 @@ describe('option.pick', () => {
     ['an Option\'s text instead of a position', { position: 'No' }],
     ['a fraction', { position: 1.5 }],
     ['written text', 'Yes, I would relocate'],
+    ['a position beside an Option\'s text', { position: 1, value: 'Yes, definitely', text: 'I would love to move' }],
   ])('answers none for %s', async (_what, reply) => {
-    codexComplete.mockImplementation(async () => reply)
+    // A driver that enforces nothing: what is refused here is the Native host's doing.
+    deps = { ...deps, ai: aiAnswering(reply).ai }
     const r = await pick(RELOCATE)
     if (!r.ok) throw new Error('failed')
     expect(r.result).toEqual({ position: null })
@@ -85,25 +81,24 @@ describe('option.pick', () => {
     }
   })
 
-  it('runs on the Option pick model, through the structured-task runner', async () => {
+  it('runs one Option pick, on the Option pick model', async () => {
     await pick(RELOCATE)
-    expect(codexComplete).toHaveBeenCalledTimes(1)
-    expect(codexComplete.mock.calls[0]![2]).toMatchObject({ model: 'gpt-pick-test' })
-    expect(claudeComplete).not.toHaveBeenCalled()
+    expect(provider.calls).toHaveLength(1)
+    expect(provider.calls[0]).toMatchObject({ task: 'optionPick', model: 'gpt-pick-test' })
   })
 
   it('a model call that fails answers an error the panel can name', async () => {
-    codexComplete.mockImplementation(async () => { throw new CodexError('timeout', 'codex timed out') })
+    provider.script.tasks = { optionPick: { error: 'timeout', message: 'codex timed out' } }
     const r = await pick(RELOCATE)
     expect(r).toMatchObject({ ok: false, error: { kind: 'timeout' } })
   })
 
   it('a failed pick is not replayed: the same request asks the model again', async () => {
-    codexComplete.mockImplementationOnce(async () => { throw new CodexError('rate_limit', 'slow down') })
+    provider.script.tasks = { optionPick: { error: 'rate_limit', message: 'slow down' } }
     const requestId = crypto.randomUUID()
     const req = { requestId, method: 'option.pick', params: RELOCATE } as HostRequest
     expect((await handleRequest(deps, req)).ok).toBe(false)
-    codexComplete.mockImplementation(async () => ({ position: 2 }))
+    provider.script.tasks = { optionPick: { reply: { position: 2 } } }
     expect(await handleRequest(deps, req)).toMatchObject({ ok: true, result: { position: 2 } })
   })
 })

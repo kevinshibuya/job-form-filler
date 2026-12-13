@@ -1,6 +1,15 @@
 import { describe, it, expect } from 'vitest'
 import type { EnumField } from '@jff/shared'
-import { buildMappingPrompt, validateMappingResponse, refOf, MappingResponseSchema } from './mapping.js'
+import type { TaskReply } from '../ai/replySchemas.js'
+import { aiAnswering } from '../testing/stubDriver.js'
+import { buildMappingPrompt, validateMappingResponse, refOf, runMapping } from './mapping.js'
+
+type Entry = TaskReply<'mapping'>['entries'][number]
+
+/** One Mapping entry with every property, the ones not given null. */
+const e = (ref: string, over: Partial<Entry> = {}): Entry => ({
+  ref, decision: 'custom', knownKey: null, answerId: null, fieldClass: null, ...over,
+})
 
 const field = (fid: number, label: string, extra: Partial<EnumField> = {}): EnumField => ({
   frameId: 0, fid, epoch: 1, label, name: null, idAttr: null, kind: 'text',
@@ -12,8 +21,11 @@ const candidates = [
 ]
 
 describe('buildMappingPrompt', () => {
-  it('asks for a bare JSON array of entries', () => {
-    expect(buildMappingPrompt({ fields: [], jobText: '', company: null, candidates: [] })).toContain('Reply with a bare JSON array of entries')
+  it('asks for one object holding the list of entries, every property in each', () => {
+    const p = buildMappingPrompt({ fields: [], jobText: '', company: null, candidates: [] })
+    expect(p).toContain('Reply with one JSON object, {"entries": [...]}')
+    expect(p).toContain('{"ref": ..., "decision": ..., "knownKey": ..., "answerId": ..., "fieldClass": ...}')
+    expect(p).not.toMatch(/bare JSON array/)
   })
 
   const prompt = buildMappingPrompt({
@@ -92,22 +104,43 @@ describe('buildMappingPrompt', () => {
   })
 })
 
-describe('MappingResponseSchema', () => {
-  it('has no value field, so a fabricated value is unrepresentable', () => {
-    const parsed = MappingResponseSchema.parse([
-      { ref: '0:1', decision: 'known_key', knownKey: 'salary', answerId: null, value: 'R$ 1' },
+describe('runMapping reads the reply through its schema', () => {
+  const input = { fields: [field(1, 'Email'), field(2, 'Why us?')], jobText: '', company: null, candidates }
+
+  it('reads an object with entries', async () => {
+    const { ai } = aiAnswering({ entries: [e('0:1', { decision: 'known_key', knownKey: 'email' }), e('0:2', { fieldClass: 'prose' })] })
+    const out = await runMapping(ai, input)
+    expect([...out.entries()]).toEqual([
+      ['0:1', { decision: 'known_key', knownKey: 'email', answerId: null, fieldClass: null }],
+      ['0:2', { decision: 'custom', knownKey: null, answerId: null, fieldClass: 'prose' }],
     ])
-    expect(parsed[0]).not.toHaveProperty('value')
   })
 
-  it('takes a label of prose or personal_fact and nothing else', () => {
-    const parsed = MappingResponseSchema.parse([
-      { ref: '0:1', decision: 'custom', fieldClass: 'prose' },
-      { ref: '0:2', decision: 'custom', fieldClass: 'personal_fact' },
-      { ref: '0:3', decision: 'custom', fieldClass: 'I have no accommodation needs.' },
-      { ref: '0:4', decision: 'custom' },
-    ])
-    expect(parsed.map((e) => e.fieldClass)).toEqual(['prose', 'personal_fact', null, null])
+  it('leaves every Field Needs input on a bare list, as it no longer fits', async () => {
+    const { ai } = aiAnswering([e('0:1', { decision: 'known_key', knownKey: 'email' }), e('0:2', { fieldClass: 'prose' })])
+    expect((await runMapping(ai, input)).size).toBe(0)
+  })
+
+  it('leaves every Field Needs input when an entry carries a property that could hold a Value', async () => {
+    const { ai } = aiAnswering({ entries: [{ ...e('0:1', { decision: 'known_key', knownKey: 'email' }), value: 'ada@example.com' }, e('0:2')] })
+    expect((await runMapping(ai, input)).size).toBe(0)
+  })
+
+  it('leaves every Field Needs input when an entry leaves a property out', async () => {
+    const { knownKey: _k, ...short } = e('0:1')
+    const { ai } = aiAnswering({ entries: [short, e('0:2')] })
+    expect((await runMapping(ai, input)).size).toBe(0)
+  })
+
+  it('leaves every Field Needs input when a label is text and not one of the two', async () => {
+    const { ai } = aiAnswering({ entries: [e('0:1', { fieldClass: 'I have no accommodation needs.' as Entry['fieldClass'] }), e('0:2')] })
+    expect((await runMapping(ai, input)).size).toBe(0)
+  })
+
+  it('hands the driver the Mapping JSON Schema', async () => {
+    const { ai, driver } = aiAnswering({ entries: [e('0:1'), e('0:2')] })
+    await runMapping(ai, input)
+    expect(driver.calls[0]?.schema).toMatchObject({ type: 'object', required: ['entries'] })
   })
 })
 
@@ -117,51 +150,51 @@ describe('validateMappingResponse', () => {
 
   it('accepts a clean 1:1 round trip', () => {
     const out = validateMappingResponse([
-      { ref: '0:1', decision: 'reuse_answer', knownKey: null, answerId: 11 },
-      { ref: '0:2', decision: 'known_key', knownKey: 'remotePreference', answerId: null },
+      e('0:1', { decision: 'reuse_answer', knownKey: null, answerId: 11 }),
+      e('0:2', { decision: 'known_key', knownKey: 'remotePreference', answerId: null }),
     ], refs, ids)
     expect(out.get('0:1')).toEqual({ decision: 'reuse_answer', knownKey: null, answerId: 11, fieldClass: null })
     expect(out.get('0:2')).toEqual({ decision: 'known_key', knownKey: 'remotePreference', answerId: null, fieldClass: null })
   })
 
   it('returns an empty map (all fields fail closed) when a ref is missing', () => {
-    expect(validateMappingResponse([{ ref: '0:1', decision: 'custom', knownKey: null, answerId: null }], refs, ids).size).toBe(0)
+    expect(validateMappingResponse([e('0:1', { decision: 'custom', knownKey: null, answerId: null })], refs, ids).size).toBe(0)
   })
 
   it('returns an empty map when a ref is duplicated', () => {
     expect(validateMappingResponse([
-      { ref: '0:1', decision: 'custom', knownKey: null, answerId: null },
-      { ref: '0:1', decision: 'custom', knownKey: null, answerId: null },
+      e('0:1', { decision: 'custom', knownKey: null, answerId: null }),
+      e('0:1', { decision: 'custom', knownKey: null, answerId: null }),
     ], refs, ids).size).toBe(0)
   })
 
   it('returns an empty map when an unrequested ref appears', () => {
     expect(validateMappingResponse([
-      { ref: '0:1', decision: 'custom', knownKey: null, answerId: null },
-      { ref: '9:9', decision: 'custom', knownKey: null, answerId: null },
+      e('0:1', { decision: 'custom', knownKey: null, answerId: null }),
+      e('9:9', { decision: 'custom', knownKey: null, answerId: null }),
     ], refs, ids).size).toBe(0)
   })
 
   it('downgrades a known_key outside the closed set to custom', () => {
     const out = validateMappingResponse([
-      { ref: '0:1', decision: 'known_key', knownKey: 'socialSecurityNumber', answerId: null },
-      { ref: '0:2', decision: 'custom', knownKey: null, answerId: null },
+      e('0:1', { decision: 'known_key', knownKey: 'socialSecurityNumber', answerId: null }),
+      e('0:2', { decision: 'custom', knownKey: null, answerId: null }),
     ], refs, ids)
     expect(out.get('0:1')).toEqual({ decision: 'custom', knownKey: null, answerId: null, fieldClass: null })
   })
 
   it('downgrades a reuse_answer id outside the candidate set to custom', () => {
     const out = validateMappingResponse([
-      { ref: '0:1', decision: 'reuse_answer', knownKey: null, answerId: 999 },
-      { ref: '0:2', decision: 'custom', knownKey: null, answerId: null },
+      e('0:1', { decision: 'reuse_answer', knownKey: null, answerId: 999 }),
+      e('0:2', { decision: 'custom', knownKey: null, answerId: null }),
     ], refs, ids)
     expect(out.get('0:1')).toEqual({ decision: 'custom', knownKey: null, answerId: null, fieldClass: null })
   })
 
   it('keeps the label of a custom entry and drops it from every other', () => {
     const out = validateMappingResponse([
-      { ref: '0:1', decision: 'custom', knownKey: null, answerId: null, fieldClass: 'prose' },
-      { ref: '0:2', decision: 'known_key', knownKey: 'email', answerId: null, fieldClass: 'prose' },
+      e('0:1', { decision: 'custom', knownKey: null, answerId: null, fieldClass: 'prose' }),
+      e('0:2', { decision: 'known_key', knownKey: 'email', answerId: null, fieldClass: 'prose' }),
     ], refs, ids)
     expect(out.get('0:1')?.fieldClass).toBe('prose')
     expect(out.get('0:2')?.fieldClass).toBeNull()
@@ -169,27 +202,10 @@ describe('validateMappingResponse', () => {
 
   it('gives no label to an entry downgraded to custom', () => {
     const out = validateMappingResponse([
-      { ref: '0:1', decision: 'reuse_answer', knownKey: null, answerId: 999, fieldClass: 'prose' },
-      { ref: '0:2', decision: 'custom', knownKey: null, answerId: null, fieldClass: 'prose' },
+      e('0:1', { decision: 'reuse_answer', knownKey: null, answerId: 999, fieldClass: 'prose' }),
+      e('0:2', { decision: 'custom', knownKey: null, answerId: null, fieldClass: 'prose' }),
     ], refs, ids)
     expect(out.get('0:1')?.fieldClass).toBeNull()
-  })
-
-  it('returns an empty map for a non-array response', () => {
-    expect(validateMappingResponse({ nope: true }, refs, ids).size).toBe(0)
-  })
-
-  it('reads the entries out of an {"entries": [...]} wrapper, as Opus wraps them', () => {
-    const out = validateMappingResponse({ entries: [
-      { ref: '0:1', decision: 'reuse_answer', knownKey: null, answerId: 11 },
-      { ref: '0:2', decision: 'custom', knownKey: null, answerId: null, fieldClass: 'prose' },
-    ] }, refs, ids)
-    expect(out.get('0:1')).toEqual({ decision: 'reuse_answer', knownKey: null, answerId: 11, fieldClass: null })
-    expect(out.get('0:2')).toEqual({ decision: 'custom', knownKey: null, answerId: null, fieldClass: 'prose' })
-  })
-
-  it('still fails closed on a wrapper whose entries miss a ref', () => {
-    expect(validateMappingResponse({ entries: [{ ref: '0:1', decision: 'custom', knownKey: null, answerId: null }] }, refs, ids).size).toBe(0)
   })
 })
 

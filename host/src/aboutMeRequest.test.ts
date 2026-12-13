@@ -3,14 +3,14 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type Database from 'better-sqlite3'
-import { ABOUT_ME_MAX, FIELD_KEYS, isFieldKey, type EnumField, type HostRequest, type HostResponse, type Resolution } from '@jff/shared'
+import { ABOUT_ME_MAX, FIELD_KEYS, isFieldKey, type EnumField, type HostRequest, type HostResponse, type Resolution, type Task } from '@jff/shared'
 import { MIGRATIONS } from './db/migrations.js'
 import { openDb, setProfile } from './db/repos.js'
 import { handleRaw, type HandlerDeps } from './handlers.js'
-import { resolveModels } from './llm/models.js'
+import { mappingReply, aiOn, scriptedProvider, type FakeProvider } from './testing/fakeAi.js'
 
 // Seam 1 of spec #98, ticket #106: About me through the host's request
-// handler, with a real database and fake model runners. What is asserted is
+// handler, with a real database and the scripted fake Provider. What is asserted is
 // what each request answers and what each model is shown.
 
 // The host log is a file under the real home directory: no test writes to it.
@@ -20,23 +20,18 @@ const ABOUT_ME = 'I can be on site in London two days a week. I prefer TypeScrip
 
 let db: Database.Database
 let deps: HandlerDeps
-let writerPrompts: string[]
-let checkPrompts: string[]
-let mappingPrompts: string[]
+let provider: FakeProvider
 
-const writer = vi.fn()
-const codex = vi.fn()
+/** The prompts of one Task's calls, in order. */
+const promptsOf = (task: Task): string[] => provider.callsOf(task).map((c) => c.prompt)
 
 const DRAFT = 'Yes, I can be on site two days a week.'
-const isMappingPrompt = (prompt: string): boolean => /fieldClass="personal_fact"/.test(prompt)
 
 function depsFor(database: Database.Database): HandlerDeps {
   return {
     db: database,
-    runner: { complete: writer } as unknown as HandlerDeps['runner'],
-    codex: { complete: codex } as unknown as HandlerDeps['codex'],
-    models: resolveModels({}),
-    config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt', models: {} },
+    ai: aiOn(provider),
+    config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt' },
     selfCheckFn: async () => { throw new Error('not used') },
   }
 }
@@ -44,19 +39,14 @@ function depsFor(database: Database.Database): HandlerDeps {
 beforeEach(() => {
   db = openDb(':memory:')
   setProfile(db, { fullName: 'Ada Lovelace', email: 'ada@example.com', phone: '+15550100' })
-  writerPrompts = []
-  checkPrompts = []
-  mappingPrompts = []
-  writer.mockReset()
-  writer.mockImplementation(async (prompt: string) => { writerPrompts.push(prompt); return { draft: DRAFT } })
-  codex.mockReset()
-  codex.mockImplementation(async (prompt: string) => {
-    if (isMappingPrompt(prompt)) {
-      mappingPrompts.push(prompt)
-      return [...prompt.matchAll(/^- ref=(\S+)/gm)].map((m) => ({ ref: m[1]!, decision: 'custom', knownKey: null, answerId: null, fieldClass: 'personal_fact' }))
-    }
-    checkPrompts.push(prompt)
-    return { draft: DRAFT, unsupported: [] }
+  provider = scriptedProvider({
+    tasks: {
+      generate: { reply: { draft: DRAFT, missing: null } },
+      reviewDraft: { reply: { draft: DRAFT, unsupported: [] } },
+      mapping: ({ prompt }) => ({
+        reply: mappingReply([...prompt.matchAll(/^- ref=(\S+)/gm)].map((m) => ({ ref: m[1]!, decision: 'custom', fieldClass: 'personal_fact' }))),
+      }),
+    },
   })
   deps = depsFor(db)
 })
@@ -147,7 +137,7 @@ describe('A generate request hands the writer and the Draft check About me', () 
   it('as a trusted block holding the stored text', async () => {
     await call('aboutMe.set', { text: ABOUT_ME })
     await generate()
-    for (const prompt of [writerPrompts[0]!, checkPrompts[0]!]) {
+    for (const prompt of [promptsOf('generate')[0]!, promptsOf('reviewDraft')[0]!]) {
       const lines = prompt.split('\n')
       const at = lines.findIndex((l) => l.startsWith(`${HEADER} (`))
       expect(at).toBeGreaterThanOrEqual(0)
@@ -161,7 +151,7 @@ describe('A generate request hands the writer and the Draft check About me', () 
     await generate()
     await call('aboutMe.set', { text: '   \n ' })
     await generate()
-    for (const prompt of [...writerPrompts, ...checkPrompts]) expect(prompt).not.toContain(`${HEADER} (`)
+    for (const prompt of [...promptsOf('generate'), ...promptsOf('reviewDraft')]) expect(prompt).not.toContain(`${HEADER} (`)
   })
 
   it('names About me among the blocks a factual claim may rest on, for both kinds of Field and the Draft check', async () => {
@@ -170,10 +160,10 @@ describe('A generate request hands the writer and the Draft check About me', () 
       handle: { frameId: 0, fid: 10, epoch: 1 }, questionRaw: 'Why do you want to work here?', jobText: 'Acme builds payment rails.', company: 'Acme', fieldClass: 'prose',
     })
     const claimRule = (prompt: string): string => prompt.split('\n').find((l) => /may come ONLY from/.test(l)) ?? ''
-    expect(claimRule(writerPrompts[0]!)).toContain(HEADER)
-    expect(claimRule(writerPrompts[1]!)).toContain(HEADER)
+    expect(claimRule(promptsOf('generate')[0]!)).toContain(HEADER)
+    expect(claimRule(promptsOf('generate')[1]!)).toContain(HEADER)
     const trusted = (prompt: string): string => prompt.split('\n').find((l) => l.startsWith('The trusted blocks are')) ?? ''
-    for (const prompt of checkPrompts) expect(trusted(prompt)).toContain(HEADER)
+    for (const prompt of promptsOf('reviewDraft')) expect(trusted(prompt)).toContain(HEADER)
   })
 })
 
@@ -196,8 +186,8 @@ describe('About me is not a Known key', () => {
     const fields = [field(1, 'Tell us about yourself'), field(2, 'About me'), field(3, 'Which tools do you prefer?')]
     const first = await call('resolve.first', scan(fields))
     const mapping = await call('resolve.mapping', scan(fields))
-    expect(mappingPrompts.length).toBeGreaterThan(0)
-    for (const prompt of mappingPrompts) {
+    expect(promptsOf('mapping').length).toBeGreaterThan(0)
+    for (const prompt of promptsOf('mapping')) {
       expect(prompt).not.toContain(ABOUT_ME)
       expect(prompt).not.toContain('ABOUT ME')
     }

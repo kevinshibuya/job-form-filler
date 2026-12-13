@@ -3,32 +3,28 @@ import type Database from 'better-sqlite3'
 import type { HostResponse, KeptProseAnswer } from '@jff/shared'
 import { listKeptProseAnswers, openDb } from './db/repos.js'
 import { handleRaw, handleRequest, type HandlerDeps } from './handlers.js'
-import { resolveModels } from './llm/models.js'
+import { aiOn, scriptedProvider, type FakeProvider } from './testing/fakeAi.js'
 
 // The host log is a file under the real home directory: no test writes to it.
 vi.mock('./log.js', () => ({ log: vi.fn() }))
 
 /**
  * What an Applied job keeps (spec #66), at the Native host's request seam: an
- * in-memory database, the request handler called directly, and fake runners.
+ * in-memory database, the request handler called directly, and the scripted
+ * fake Provider.
  */
 
 let db: Database.Database
 let deps: HandlerDeps
-
-const complete = vi.fn(async (_prompt: string, _schema?: unknown): Promise<unknown> => ({ draft: 'claude draft' }))
-const codexComplete = vi.fn(async (_prompt: string, _schema?: unknown): Promise<unknown> => ({ draft: 'reviewed draft' }))
+let provider: FakeProvider
 
 beforeEach(() => {
   db = openDb(':memory:')
-  complete.mockClear()
-  codexComplete.mockClear()
+  provider = scriptedProvider({ tasks: { generate: { reply: { draft: 'claude draft', missing: null } }, reviewDraft: { reply: { draft: 'reviewed draft', unsupported: [] } } } })
   deps = {
     db,
-    runner: { complete } as unknown as HandlerDeps['runner'],
-    codex: { complete: codexComplete } as unknown as HandlerDeps['codex'],
-    models: resolveModels({ generate: 'claude-test-writer' }),
-    config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt', models: {} },
+    ai: aiOn(provider, { models: { generate: 'claude-test-writer' } }),
+    config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt' },
     selfCheckFn: async () => { throw new Error('not used') },
   }
 })
@@ -126,7 +122,7 @@ describe('generate names the model that wrote the Draft', () => {
   })
 
   it('names the model on a Draft the Draft check could not review too', async () => {
-    codexComplete.mockRejectedValueOnce(new Error('spawn codex ENOENT'))
+    provider.script.tasks = { ...provider.script.tasks, reviewDraft: { error: 'not_installed', message: 'spawn codex ENOENT' } }
     const r = await handleRequest(deps, {
       requestId: 'gen-model-2', method: 'generate',
       params: { handle: { frameId: 0, fid: 3, epoch: 1 }, questionRaw: 'Why us?', jobText: '', company: null },

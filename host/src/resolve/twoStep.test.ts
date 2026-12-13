@@ -1,25 +1,22 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach } from 'vitest'
 import type Database from 'better-sqlite3'
 import type { EnumField, FieldHandle, HostRequest, HostResponse, Resolution } from '@jff/shared'
 import { openDb, setProfile, setAnswerBank, upsertAnswer } from '../db/repos.js'
 import { handleRequest, type HandlerDeps } from '../handlers.js'
-import { CodexError } from '../llm/codexCli.js'
-import { resolveModels } from '../llm/models.js'
+import { mappingReply, aiOn, scriptedProvider, type FakeProvider } from '../testing/fakeAi.js'
 
 // Seam 2 of spec #5: requests go through the host's request handler with a real
-// in-memory database and fake model runners. Both runners count their calls, so
-// "runs no model" is asserted on a count, not on a thrown error the host would
-// have turned into an llmError anyway.
+// in-memory database and the scripted fake Provider. The fake records every
+// call, so "runs no model" is asserted on a count, not on a thrown error the
+// host would have turned into an llmError anyway.
 
 type MappingEntry = { ref: string; decision: 'known_key' | 'reuse_answer' | 'custom'; knownKey: string | null; answerId: number | null }
 
-const claudeComplete = vi.fn(async (_prompt: string, _schema?: unknown, _opts?: unknown): Promise<unknown> => ({ draft: 'x' }))
-const codexComplete = vi.fn(async (_prompt: string, _schema?: unknown, _opts?: unknown): Promise<unknown> => [] as MappingEntry[])
-
 let db: Database.Database
 let deps: HandlerDeps
+let provider: FakeProvider
 
-const modelCalls = () => claudeComplete.mock.calls.length + codexComplete.mock.calls.length
+const modelCalls = () => provider.calls.length
 
 const field = (fid: number, label: string, extra: Partial<EnumField> = {}): EnumField => ({
   frameId: 0, fid, epoch: 5, label, name: null, idAttr: null, kind: 'text',
@@ -42,13 +39,11 @@ async function send<T>(method: 'resolve.first' | 'resolve.mapping', fields: Enum
   return r.result as T
 }
 
-const mappingReplies = (entries: MappingEntry[]) => codexComplete.mockImplementation(async () => entries)
+const mappingReplies = (entries: MappingEntry[]) => { provider.script.tasks = { ...provider.script.tasks, mapping: { reply: mappingReply(entries) } } }
 
 beforeEach(() => {
   db = openDb(':memory:')
-  claudeComplete.mockClear()
-  codexComplete.mockReset()
-  codexComplete.mockImplementation(async () => [])
+  provider = scriptedProvider({ tasks: { mapping: { reply: mappingReply([]) }, generate: { reply: { draft: 'x', missing: null } } } })
   setProfile(db, {
     firstName: 'Ada', lastName: 'Lovelace', email: 'ada@example.com', phone: '+15550100',
     linkedin: 'https://linkedin.com/in/ada', github: 'https://github.com/ada',
@@ -56,10 +51,8 @@ beforeEach(() => {
   setAnswerBank(db, { salary: '{"amount":100000,"currency":"USD","period":"year"}' })
   deps = {
     db,
-    runner: { complete: claudeComplete } as unknown as HandlerDeps['runner'],
-    codex: { complete: codexComplete } as unknown as HandlerDeps['codex'],
-    models: resolveModels({}),
-    config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt', models: {} },
+    ai: aiOn(provider),
+    config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt' },
     selfCheckFn: async () => { throw new Error('not used') },
   }
 })
@@ -89,7 +82,7 @@ describe('resolve.first', () => {
     })
   })
 
-  it('makes zero calls to any model runner for a request that has pending Fields', async () => {
+  it('makes zero calls to any model for a request that has pending Fields', async () => {
     const r = await send<FirstResult>('resolve.first', scan())
     expect(r.pending.length).toBeGreaterThan(0)
     expect(modelCalls()).toBe(0)
@@ -160,14 +153,14 @@ describe('resolve.mapping', () => {
     mappingReplies([{ ref: '0:1', decision: 'known_key', knownKey: 'salary', answerId: null }])
     const r = await send<MappingResult>('resolve.mapping', [field(1, 'What are your comp expectations for this role?')])
     expect(r.resolutions).toEqual([expect.objectContaining({ tier: 'proposed', key: 'salary', value: '100000 USD per year' })])
-    expect(codexComplete).toHaveBeenCalledTimes(1)
+    expect(provider.callsOf('mapping')).toHaveLength(1)
   })
 
   it('returns every Field as Needs input with the error when Mapping fails', async () => {
-    codexComplete.mockImplementation(async () => { throw new CodexError('rate_limit', 'limit') })
+    provider.script.tasks = { mapping: { error: 'rate_limit', message: 'limit' } }
     const fields = [field(1, 'Anything else?'), field(2, 'What should we know about you?')]
     const r = await send<MappingResult>('resolve.mapping', fields)
-    expect(r.llmError).toEqual({ kind: 'rate_limit', message: 'limit' })
+    expect(r.llmError).toEqual({ kind: 'rate_limit', message: 'limit', task: 'mapping', provider: { id: 2, name: 'Codex' } })
     expect(r.resolutions.map((x) => x.handle.fid)).toEqual([1, 2])
     expect(r.resolutions.every((x) => x.tier === 'needs_input' && x.reason === 'llm-error:rate_limit')).toBe(true)
   })
@@ -198,7 +191,7 @@ describe('the replay log and the two requests of one Scan', () => {
     const mapped = await send<MappingResult>('resolve.mapping', pending, 'scan-1-mapping')
     const mappedAgain = await send<MappingResult>('resolve.mapping', pending, 'scan-1-mapping')
     expect(mappedAgain).toEqual(mapped)
-    expect(codexComplete).toHaveBeenCalledTimes(1)
+    expect(provider.callsOf('mapping')).toHaveLength(1)
   })
 
   it('does not let the two requests of one Scan replay each other', async () => {
@@ -211,7 +204,7 @@ describe('the replay log and the two requests of one Scan', () => {
     expect(mapped).toHaveProperty('llmError', null)
     expect(mapped).not.toHaveProperty('pending')
     expect(mapped.resolutions.map((x) => x.handle)).toEqual(first.pending)
-    expect(codexComplete).toHaveBeenCalledTimes(1)
+    expect(provider.callsOf('mapping')).toHaveLength(1)
   })
 })
 
@@ -239,6 +232,6 @@ describe('the two requests of one Scan resolve every Field', () => {
     expect(byFid.get(13)).toMatchObject({ tier: 'needs_input', reason: 'custom' })
     expect(mapped.llmError).toBeNull()
     expect([first.epoch, mapped.epoch]).toEqual([5, 5])
-    expect(codexComplete).toHaveBeenCalledTimes(1)
+    expect(provider.callsOf('mapping')).toHaveLength(1)
   })
 })

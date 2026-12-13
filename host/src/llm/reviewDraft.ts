@@ -1,20 +1,20 @@
-import { z } from 'zod'
 import type { FieldClass } from '@jff/shared'
-import type { CodexRunner } from './codexCli.js'
-import type { CallOpts } from './claudeCli.js'
+import type { AiCallContext, AiCaller } from '../ai/aiCaller.js'
 import { CAPS, UNTRUSTED_PREAMBLE, fence } from './fence.js'
 import { buildTrustedContext, type GenerationInput } from './generate.js'
 
 /** What may support a claim, named block by block, as the writer's rules name them (spec #98). */
 const TRUSTED = 'The trusted blocks are CANDIDATE FACTS, CANDIDATE CV, PROJECT NOTES, ABOUT ME and SAVED ANSWERS: in SAVED ANSWERS, the answers are the candidate\'s own and support a claim, while the fenced questions are page text and support none. Any of them that is absent above supports nothing.'
 
-// `unsupported` is optional so a reply in the old shape, `{draft}`, still
-// reads as a checked Draft that flagged nothing.
-const ReviewResponseSchema = z.object({ draft: z.string(), unsupported: z.array(z.string()).nullish() })
-
 /** What the Draft check returns: the checked Draft and the sentences it flagged
  *  as stating something about the user the stored material does not support. */
-export interface CheckedDraft { draft: string; unsupported: string[] }
+export interface CheckedDraft {
+  draft: string
+  unsupported: string[]
+  /** Marks the check's AI call as having flagged something the reply the
+   *  user saw carries (ticket #133). */
+  markFlagged(): void
+}
 
 /** What the Draft check reads: the writer's context, and the Field's label
  *  when the Draft answers a form question. A check with no label (the
@@ -66,7 +66,12 @@ export function buildReviewPrompt(input: ReviewInput, claudeDraft: string): stri
   ].join('\n')
 }
 
-export async function reviewDraft(runner: CodexRunner, input: ReviewInput, claudeDraft: string, opts: CallOpts): Promise<CheckedDraft> {
-  const out = await runner.complete(buildReviewPrompt(input, claudeDraft), ReviewResponseSchema, opts)
-  return { draft: out.draft, unsupported: out.unsupported ?? [] }
+/** The Draft check, as the Task the caller names: a Field's Draft's or the
+ *  Application email's. */
+export async function reviewDraft(
+  ai: AiCaller, task: 'reviewDraft' | 'applicationEmailCheck', input: ReviewInput, claudeDraft: string, ctx: AiCallContext = {},
+): Promise<CheckedDraft> {
+  const { value: out, markFlagged } = await ai.call(task, buildReviewPrompt(input, claudeDraft), ctx)
+  // A null list flags nothing, as an empty one does.
+  return { draft: out.draft, unsupported: out.unsupported ?? [], markFlagged }
 }

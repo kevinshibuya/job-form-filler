@@ -10,8 +10,8 @@ it from stored answers, and draft the free-text ones under human review.
   bundle, so grepping for it proves nothing.
 - The Native host has the same proof: after `npm run build`,
   `grep -rl 'jffFakeMail' host/dist | wc -l` must print 0. The fake Mail account
-  driver, the fake secret store and the browser test's host entry live in
-  `host/testing/jffFakeMail/`. tsc does not bundle, so the marker is that
+  driver, the fake secret store, the scripted fake Provider and the browser
+  test's host entry live in `host/testing/jffFakeMail/`. tsc does not bundle, so the marker is that
   directory's name: an import of a fake from `host/src` carries the path, and the
   marker with it, into `host/dist`. Keep test-only host modules in that directory.
 - `npm run smoke` and `npm run verify` drive a real Chrome with the unpacked
@@ -30,9 +30,12 @@ it from stored answers, and draft the free-text ones under human review.
   probing after its first run and silently replays a stale answer — a probe that
   returns in 0s when a real CLI call takes 15s is the tell. Always send
   `crypto.randomUUID()`.
-- Product model routing lives in `host/src/llm/models.ts` and follows the
-  harness model table. Override per task under `models` in
-  `~/.job-form-filler/config.json`.
+- Providers live in the database (`providers` table). A Task runs on the Model
+  assignment the user chose (`model_assignments` table, only chosen rows), or
+  else on its default, worked out from the Providers that exist at each AI
+  call; both are read in `host/src/providerDefaults.ts` at every AI call, and a
+  retry stays on the first attempt's Provider. `config.json` keeps only the
+  bootstrap paths; its `models` entry is ignored.
 - The repo is public. Real data stays in `~/.job-form-filler/`; tests, fixtures,
   plans and screenshots use the Ada Lovelace persona (`ada@example.com`,
   `+1 555 0100`), never a real name, address, city or path.

@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import { z } from 'zod/v3'
 import {
   EmailDraftResultSchema, EmailLanguageSchema,
   type ApplyAddressCandidate, type EmailDraftParams, type EmailDraftResult, type EmailLanguage, type HostErrorKind,
@@ -52,9 +52,10 @@ export function pageSubjectFor(candidates: readonly ApplyAddressCandidate[], add
 export const emailDraftOwed = (s: { applyAddress: string | null; jobText: string; emailDraft: SessionEmailDraft | null }): boolean =>
   s.applyAddress !== null && s.emailDraft === null && s.jobText.trim() !== ''
 
-/** The request for a Session's Application email. */
+/** The request for a Session's Application email, carrying the Session's id
+ *  (spec #120). */
 export function emailDraftParams(
-  s: { applyAddress: string | null; applyCandidates: ApplyAddressCandidate[]; company: string; jobText: string },
+  s: { id?: string; applyAddress: string | null; applyCandidates: ApplyAddressCandidate[]; company: string; jobText: string },
   title: string, cvText: string | null,
 ): EmailDraftParams {
   const company = s.company.trim()
@@ -64,6 +65,7 @@ export function emailDraftParams(
     title: title.trim() === '' ? null : title.trim(),
     pageSubject: s.applyAddress === null ? null : pageSubjectFor(s.applyCandidates, s.applyAddress),
     ...(cvText === null ? {} : { cvText }),
+    ...(s.id === undefined ? {} : { sessionId: s.id }),
   }
 }
 
@@ -75,9 +77,10 @@ export const redraftNeedsConfirm = (d: SessionEmailDraft): boolean => d.edited |
 
 /** The request for a new Draft of a Session's Application email: the first
  *  one's, with the page subject the Draft was asked with, the language, and
- *  the instruction when the user gave one. */
+ *  the instruction when the user gave one. The Session holds a Draft, so the
+ *  request is marked a regeneration (ticket #133). */
 export function emailRedraftParams(
-  s: { applyAddress: string | null; applyCandidates: ApplyAddressCandidate[]; company: string; jobText: string },
+  s: { id?: string; applyAddress: string | null; applyCandidates: ApplyAddressCandidate[]; company: string; jobText: string },
   draft: SessionEmailDraft, title: string, cvText: string | null, ask: RedraftAsk,
 ): EmailDraftParams {
   const instruction = ask.instruction.trim()
@@ -86,6 +89,7 @@ export function emailRedraftParams(
     pageSubject: draft.pageSubject,
     language: ask.language,
     ...(instruction === '' ? {} : { instruction }),
+    regeneration: true,
   }
 }
 

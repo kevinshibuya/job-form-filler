@@ -1,9 +1,9 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach } from 'vitest'
 import type Database from 'better-sqlite3'
 import type { EnumField, FieldHandle, Resolution, WidgetKind } from '@jff/shared'
 import { openDb, setAnswerBank, setProfile, upsertAnswer } from '../db/repos.js'
 import { handleRequest, type HandlerDeps } from '../handlers.js'
-import { resolveModels } from '../llm/models.js'
+import { mappingReply, aiOn, scriptedProvider, type FakeProvider } from '../testing/fakeAi.js'
 import { normalizeQuestion } from './normalize.js'
 
 // Ticket #34 at the Native host seam (spec #6, testing decision 2): a Field
@@ -11,14 +11,14 @@ import { normalizeQuestion } from './normalize.js'
 // comes back Needs input carrying that identified stored Value, so the Side
 // panel can read the Control's Options and ask the model pick. A Field with
 // nothing identified carries none. Requests go through the host's request
-// handler with a real in-memory database and a fake Mapping runner. The
+// handler with a real in-memory database and the scripted fake Provider. The
 // persona is Ada Lovelace; the countries are not the maintainer's.
 
 type Decision = { decision: 'known_key' | 'reuse_answer' | 'custom'; knownKey?: string; answerId?: number }
 
 let db: Database.Database
 let deps: HandlerDeps
-let mapping: ReturnType<typeof vi.fn>
+let provider: FakeProvider
 let decide: (ref: string) => Decision
 
 beforeEach(() => {
@@ -26,17 +26,16 @@ beforeEach(() => {
   setProfile(db, { fullName: 'Ada Lovelace', email: 'ada@example.com', phone: '+15550100', country: 'Portugal' })
   setAnswerBank(db, { workAuth: '["de","pt"]', pronouns: 'she/her' })
   decide = () => ({ decision: 'custom' })
-  mapping = vi.fn(async (prompt: string) =>
+  const mapping = (prompt: string) =>
     [...prompt.matchAll(/^- ref=(\S+)/gm)].map((m) => {
       const d = decide(m[1]!)
       return { ref: m[1]!, decision: d.decision, knownKey: d.knownKey ?? null, answerId: d.answerId ?? null }
-    }))
+    })
+  provider = scriptedProvider({ tasks: { mapping: ({ prompt }) => ({ reply: mappingReply(mapping(prompt)) }) } })
   deps = {
     db,
-    runner: { complete: vi.fn(async () => { throw new Error('claude is not part of Resolution') }) } as unknown as HandlerDeps['runner'],
-    codex: { complete: mapping } as unknown as HandlerDeps['codex'],
-    models: resolveModels({}),
-    config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt', models: {} },
+    ai: aiOn(provider),
+    config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt' },
     selfCheckFn: async () => { throw new Error('not used') },
   }
 })
@@ -200,7 +199,7 @@ describe('a Field with nothing identified', () => {
   })
 
   it('a Mapping that failed carries nothing on an unrecognized Field', async () => {
-    mapping.mockImplementation(async () => { throw new Error('boom') })
+    provider.script.tasks = { mapping: { error: 'process', message: 'boom' } }
     const r = await resolved(field('Why Acme?', 'textarea'))
     expect(r).toMatchObject({ tier: 'needs_input' })
     expect(r.identifiedValue).toBeUndefined()

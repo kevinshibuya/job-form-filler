@@ -205,6 +205,7 @@ export function createMailRequests(deps: MailRequestDeps): MailRequests {
     try {
       const answer = recordSentEmail(db, {
         requestId, url: p.url, company: p.company, jobTitle: p.jobTitle,
+        ...(p.sessionId === undefined ? {} : { sessionId: p.sessionId }),
         email: {
           applyAddress: p.applyAddress.trim(), senderAddress, subject: p.subject, body: p.body,
           attachmentNames: [p.resume.name.trim()], language: p.language,
@@ -345,6 +346,7 @@ export function createMailRequests(deps: MailRequestDeps): MailRequests {
     arrived(db, p) {
       const r = recordArrivedEmail(db, {
         requestId: p.attemptRequestId, url: p.url, company: p.company, jobTitle: p.jobTitle,
+        ...(p.sessionId === undefined ? {} : { sessionId: p.sessionId }),
         email: {
           applyAddress: p.applyAddress.trim(), senderAddress: p.senderAddress.trim(), subject: p.subject, body: p.body,
           attachmentNames: p.attachmentNames.map((n) => n.trim()), language: p.language,

@@ -33,6 +33,10 @@ export interface SessionAnswer {
 
 export interface Session {
   version: 1
+  /** The Session's durable id (spec #120), given when it starts. The Native
+   *  host keys the Session's record by it, and it outlives a tab switch, a
+   *  parked detour and a Scan repeated on the same site. */
+  id: string
   tabId: number
   /** registrableDomain(startUrl); '' until the first settled scan. */
   site: string
@@ -146,6 +150,9 @@ const nextStamp = (): number => {
   return lastStamp
 }
 
+/** A fresh durable Session id. */
+export const newSessionId = (): string => crypto.randomUUID()
+
 /** The default `startUrl` is the LAZILY-created case (a tab with no scan yet:
  *  `site` stays '' until the first settled scan captures both). */
 export function newSession(tabId: number, startUrl = ''): Session {
@@ -154,6 +161,7 @@ export function newSession(tabId: number, startUrl = ''): Session {
   const now = nextStamp()
   return {
     version: SESSION_VERSION,
+    id: newSessionId(),
     tabId,
     site: registrableDomain(startUrl),
     startUrl,
@@ -515,6 +523,8 @@ export function parseStoredSession(raw: unknown): Session | null {
     if (!isRecord(raw)) return null
     if (raw.version !== SESSION_VERSION) return null
     if (typeof raw.tabId !== 'number' || !Number.isFinite(raw.tabId)) return null
+    // A row stored before Sessions had an id gets one here; the store saves it.
+    if (raw.id !== undefined && (typeof raw.id !== 'string' || raw.id === '')) return null
     if (typeof raw.createdAt !== 'number' || typeof raw.epoch !== 'number') return null
     if (typeof raw.site !== 'string' || typeof raw.startUrl !== 'string') return null
     if (typeof raw.company !== 'string' || typeof raw.jobText !== 'string') return null
@@ -563,6 +573,7 @@ export function parseStoredSession(raw: unknown): Session | null {
     const applyAddress = (raw.applyAddress as string | null | undefined) ?? null
     return {
       ...(raw as unknown as Session),
+      id: (raw.id as string | undefined) ?? newSessionId(),
       waiting: raw.waiting ?? [], draftWarnings: raw.draftWarnings ?? {}, keylessGaps: raw.keylessGaps ?? {}, attachedUploads: raw.attachedUploads ?? [],
       resumeUploaded: raw.resumeUploaded ?? false,
       ats: isAtsOrGeneric(raw.ats) ? raw.ats : 'generic',
@@ -779,9 +790,16 @@ export function createSessionStore(
     }
   }
 
+  /** Inside the lock. A row stored before Sessions had an id is given one by
+   *  the parse and written back at once, so every later load, from this panel
+   *  or another, reads the same id. */
   const readRow = async (tabId: number): Promise<Session | null> => {
-    const got = await area.get(sessionKey(tabId))
-    return parseStoredSession(got[sessionKey(tabId)])
+    const raw = (await area.get(sessionKey(tabId)))[sessionKey(tabId)]
+    const s = parseStoredSession(raw)
+    if (s !== null && (raw as { id?: unknown }).id === undefined) {
+      try { await area.set({ [sessionKey(tabId)]: s }) } catch { /* the next load mints again; the row is still usable */ }
+    }
+    return s
   }
 
   return {

@@ -6,11 +6,11 @@ import { dirname, join, resolve } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import DatabaseCtor from 'better-sqlite3'
-import type { HostResponse } from '@jff/shared'
+import type { HostResponse, ProvidersList } from '@jff/shared'
 import { MIGRATIONS } from './db/migrations.js'
 import { getProfile, openDb, setProfile } from './db/repos.js'
 import { encodeMessage, FrameReader } from './framing.js'
-import { resolveModels } from './llm/models.js'
+import { UNKNOWN_USAGE, readLimitsSafely, type DriverRegistry, type ProviderDriver, type ProviderSpec } from './ai/driver.js'
 import { startHost, type HostDeps } from './startHost.js'
 import { createFakeMailDriver } from '../testing/jffFakeMail/driver.mjs'
 import { createFakeSecretStore } from '../testing/jffFakeMail/secretStore.mjs'
@@ -53,35 +53,51 @@ function profileOnDisk(path: string): Record<string, string> {
 const selfCheckReq = { requestId: 'sc-1', method: 'selfCheck', params: {} }
 const writeReq = { requestId: 'w-1', method: 'profile.set', params: { values: { firstName: 'Ada' } } }
 
+/** A driver that says it is installed and signed in, answers every call, and
+ *  records the specs it was built from and whether it was stopped. */
+function fakeRegistry(events: string[]): { registry: DriverRegistry; built: ProviderSpec[] } {
+  const built: ProviderSpec[] = []
+  const factory = (spec: ProviderSpec): ProviderDriver => {
+    built.push(spec)
+    return {
+      // A fact extraction reply: every key its schema names, null but the email.
+      run: async (req) => ({ reply: { ...Object.fromEntries(Object.keys(req.schema.properties as object).map((k) => [k, null])), email: 'ada@example.com' }, model: req.model, usage: UNKNOWN_USAGE, durationMs: 1 }),
+      readAccount: async () => ({ installed: true, signedIn: true, detail: `${spec.kind} in`, accountType: null, plan: null }),
+      listModels: async () => [],
+      readLimits: () => readLimitsSafely(undefined),
+      stop: async () => {
+        await new Promise((r) => setTimeout(r, 5))
+        events.push(`stop ${spec.kind}`)
+      },
+    }
+  }
+  return { registry: { claude: factory, codex: factory }, built }
+}
+
 /** startHost on in-memory streams, its dependencies faked except the database. */
 function startInProcess(dbPath: string): {
   send: (req: unknown) => Promise<HostResponse>
   exit: ReturnType<typeof vi.fn>
   input: PassThrough
+  events: string[]
+  built: ProviderSpec[]
 } {
   const input = new PassThrough()
   const reader = new FrameReader()
   const waiting = new Map<string, (r: HostResponse) => void>()
-  const exit = vi.fn()
+  const events: string[] = []
+  const exit = vi.fn((code: number) => { events.push(`exit ${code}`) })
+  const { registry, built } = fakeRegistry(events)
   const deps: HostDeps = {
     config: {
       claudePath: '/nonexistent/claude', codexPath: '/nonexistent/codex', projectsPaths: [], dbPath,
       authCachePath: '/nonexistent/auth.json', capturesDir: '/nonexistent/captures',
-      privateStringsPath: '/nonexistent/private-strings.txt', models: {},
+      privateStringsPath: '/nonexistent/private-strings.txt'
     },
-    models: resolveModels({}),
     openDb: (path) => openDb(path),
-    runner: { complete: vi.fn() } as unknown as HostDeps['runner'],
-    codex: { complete: vi.fn() } as unknown as HostDeps['codex'],
+    drivers: registry,
+    sleep: async () => {},
     mail: { driver: createFakeMailDriver(), secrets: createFakeSecretStore() },
-    selfCheckIo: {
-      fileExists: () => false,
-      readAuthCache: () => null,
-      writeAuthCache: () => {},
-      probeAuth: async () => ({ ok: true, detail: 'logged in' }),
-      probeCodexAuth: async () => ({ ok: true, detail: 'logged in' }),
-      now: () => new Date('2026-11-18T12:00:00Z'),
-    },
     input,
     output: {
       write: (frame: Buffer) => {
@@ -97,6 +113,8 @@ function startInProcess(dbPath: string): {
   return {
     input,
     exit,
+    events,
+    built,
     send: (req) => new Promise((ok) => {
       waiting.set((req as { requestId: string }).requestId, ok)
       input.write(encodeMessage(req))
@@ -114,6 +132,40 @@ describe('startHost', () => {
 
     host.input.end()
     await vi.waitFor(() => expect(host.exit).toHaveBeenCalledWith(0))
+  })
+
+  it('before its first request, creates a Provider for each CLI signed in at its config path; builds a driver per Provider at its first AI call, and stops every one before it exits', async () => {
+    const host = startInProcess(join(tempHome(), 'db.sqlite'))
+    const listed = await host.send({ requestId: 'pl-1', method: 'providers.list', params: {} })
+    expect((listed as { result: ProvidersList }).result.providers.map((p) => [p.kind, p.name, p.binaryPath, p.configHome, p.auth])).toEqual([
+      ['claude', 'Claude Code', '/nonexistent/claude', '', 'signIn'],
+      ['codex', 'Codex', '/nonexistent/codex', '', 'signIn'],
+    ])
+    // The bootstrap read each kind's account through a driver it then stopped.
+    expect(host.built.map((s) => s.kind).sort()).toEqual(['claude', 'codex'])
+    expect([...host.events].sort()).toEqual(['stop claude', 'stop codex'])
+
+    // Fact extraction is a structured Task: with both kinds, it runs on Codex.
+    await host.send({ requestId: 'fx-0', method: 'facts.extract', params: { cvText: 'Ada Lovelace, ada@example.com' } })
+    expect(host.built.slice(2)).toEqual([{ kind: 'codex', binaryPath: '/nonexistent/codex', configHome: '', auth: 'signIn' }])
+
+    host.input.end()
+    await vi.waitFor(() => expect(host.exit).toHaveBeenCalledWith(0))
+    expect(host.events.slice(2)).toEqual(['stop codex', 'exit 0'])
+  })
+
+  it('answers an AI call through its drivers, and a Self-check from their account readings', async () => {
+    const host = startInProcess(join(tempHome(), 'db.sqlite'))
+    const facts = await host.send({ requestId: 'fx-1', method: 'facts.extract', params: { cvText: 'Ada Lovelace, ada@example.com' } })
+    expect(facts).toMatchObject({ ok: true, result: { email: 'ada@example.com' } })
+    const check = await host.send(selfCheckReq)
+    expect(check).toMatchObject({
+      ok: true,
+      result: { providers: [
+        { kind: 'claude', name: 'Claude Code', installed: true, signedIn: true, detail: 'claude in' },
+        { kind: 'codex', name: 'Codex', installed: true, signedIn: true, detail: 'codex in' },
+      ] },
+    })
   })
 
   it('stays up on a database from a newer version: the Self-check says why and a write is refused', async () => {
@@ -179,6 +231,23 @@ describe('the Native host process', () => {
     expect(write).toMatchObject({ ok: false, error: { kind: 'db' } })
     expect(child.exitCode).toBeNull()
     expect(profileOnDisk(dbPath)).toEqual({ email: 'ada@example.com' })
+
+    const exited = new Promise<number | null>((ok) => child.on('exit', ok))
+    child.stdin.end()
+    expect(await exited).toBe(0)
+  }, 60_000)
+
+  it('reads a Claude Code Provider\'s account through the Agent SDK for its Self-check', async () => {
+    const { child, request } = spawnEntry(tempHome())
+    // An executable that is not Claude Code: the SDK starts it, and it exits
+    // before it answers, so the account cannot be read.
+    const added = await request({ requestId: 'pa-1', method: 'providers.add', params: { kind: 'claude', name: 'Claude Code', binaryPath: '/usr/bin/false' } })
+    expect(added).toMatchObject({ ok: true })
+
+    const check = await request(selfCheckReq)
+    expect(check).toMatchObject({ ok: true, result: { providers: [{ kind: 'claude', installed: true, signedIn: false }] } })
+    const detail = (check as { result: { providers: { detail: string }[] } }).result.providers[0]!.detail
+    expect(detail).toMatch(/could not be read: Claude Code process exited/)
 
     const exited = new Promise<number | null>((ok) => child.on('exit', ok))
     child.stdin.end()

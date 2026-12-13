@@ -1,7 +1,8 @@
 import type Database from 'better-sqlite3'
 import {
-  ABOUT_ME_MAX, FACT_MAX_CHARS, HostRequestSchema, isFieldKey, isProfileKey, normalizeFactValue, toStoredText,
-  type FieldKey, type HostErrorKind, type HostRequest, type HostResponse, type ResolveParams, type SelfCheck,
+  ABOUT_ME_MAX, FACT_MAX_CHARS, HostRequestSchema, isFieldKey, isProfileKey, normalizeFactValue, TASK_NAMES, TASKS, toStoredText,
+  type FieldKey, type GenerateResult, type HostError, type HostErrorKind, type HostMethod, type HostRequest, type HostResponse, type Provider,
+  type ResolveParams, type SelfCheck, type Task, type TaskAssignment,
 } from '@jff/shared'
 import { saveCapture } from './capture.js'
 import { paginate } from './chunk.js'
@@ -12,8 +13,15 @@ import {
   markApplied, putCachedResponse, saveLearnedMapping, saveSelector, setAboutMe, setAnswerBank,
   setProfile, upsertAnswer,
 } from './db/repos.js'
-import { ClaudeError, type ClaudeRunner } from './llm/claudeCli.js'
-import { CodexError, type CodexRunner } from './llm/codexCli.js'
+import { endSession, recordSession } from './db/sessionRecords.js'
+import { readSessionUsage } from './db/aiCalls.js'
+import { readAllLimits } from './limits.js'
+import { addProvider, editProvider, getProvider, listProviders, removeProvider } from './db/providers.js'
+import { resetAssignment, setAssignment } from './db/modelAssignments.js'
+import { withCallContext, type AiCaller } from './ai/aiCaller.js'
+import { AiCallError, describeFailure } from './ai/driver.js'
+import type { ProviderPool } from './ai/providerPool.js'
+import { readEffectiveAssignment } from './providerDefaults.js'
 import { buildProfileSummary, runGeneration, sanitizeDraft, type FormAnswerInput } from './llm/generate.js'
 import { readProjectNotes } from './llm/projects.js'
 import { reviewDraft } from './llm/reviewDraft.js'
@@ -27,7 +35,6 @@ import { learnWording } from './resolve/learnedWordings.js'
 import { detectLanguage, normalizeQuestion } from './resolve/normalize.js'
 import { resolveFirst, resolveMapping, type WaterfallDeps } from './resolve/waterfall.js'
 import { log } from './log.js'
-import type { ResolvedModels } from './llm/models.js'
 import { asMailError } from './mail/account.js'
 import type { MailRequests } from './mail/requests.js'
 
@@ -52,12 +59,9 @@ function shapeFactValues(values: Record<string, string>): Record<string, string>
 
 export interface HandlerDeps {
   db: Database.Database
-  runner: ClaudeRunner
-  /** B2d: the codex reviewer. Failures degrade; it never blocks generation. */
-  codex: CodexRunner
+  /** Every AI call goes through it, naming its Task (spec #120). */
+  ai: AiCaller
   config: HostConfig
-  /** Resolved per-task model ids; every LLM call names one. */
-  models: ResolvedModels
   selfCheckFn: () => Promise<SelfCheck>
   /** Set when the database was refused (a newer version of the tool wrote it):
    *  every request but the Self-check answers this reason and touches nothing,
@@ -65,18 +69,66 @@ export interface HandlerDeps {
   dbRefusal?: string
   /** The Mail account requests. A host built without them refuses `mail.` requests. */
   mail?: MailRequests
+  /** The live driver of each Provider, which the model list is read through.
+   *  A host built without it refuses `providers.models`. */
+  pool?: ProviderPool
+  /** The bound on each Provider's Limit windows reading. Absent:
+   *  LIMITS_READING_TIMEOUT_MS. */
+  limitsTimeoutMs?: number
 }
 
 /** No request whose method starts with this is ever replayed from the request
  *  log (spec #66): each one acts on the Mail account or reads its state now. */
 const NEVER_REPLAYED = 'mail.'
 
+/** The requests that can make an AI call. Each answers how many it made
+ *  (ticket #133), and logs them against the Session it names, if any. */
+const AI_METHODS: ReadonlySet<HostMethod> = new Set<HostMethod>([
+  'resolve.mapping', 'generate', 'facts.extract', 'option.pick', 'applyAddress.pick', 'email.draft',
+])
+
+/**
+ * A request that can make an AI call, computed with the AI caller scoped to
+ * it: each AI call carries the request's Session and its regeneration mark,
+ * and the response says how many AI calls the request made, failed ones
+ * included. A replayed response made none, and is answered as it was stored.
+ */
+async function computeCounted(deps: HandlerDeps, req: HostRequest): Promise<HostResponse> {
+  let aiCalls = 0
+  const { sessionId, regeneration } = req.params as { sessionId?: string; regeneration?: boolean }
+  const ai = withCallContext(deps.ai, {
+    ...(sessionId === undefined ? {} : { sessionId }),
+    ...(regeneration === undefined ? {} : { regeneration }),
+    onAttempt: () => { aiCalls++ },
+  })
+  const response = await compute({ ...deps, ai }, req)
+  return { ...response, aiCalls }
+}
+
 const waterfallDeps = (deps: HandlerDeps): WaterfallDeps =>
-  ({ db: deps.db, codex: deps.codex, mappingOpts: { model: deps.models.mapping, timeoutMs: 240_000 } })
+  ({ db: deps.db, ai: deps.ai, mappingTimeoutMs: 240_000 })
 
 const ok = (requestId: string, result: unknown): HostResponse => ({ requestId, ok: true, result })
-const fail = (requestId: string, kind: HostErrorKind, message: string): HostResponse =>
-  ({ requestId, ok: false, error: { kind, message } })
+const fail = (requestId: string, kind: HostErrorKind, message: string, about: Pick<HostError, 'task' | 'provider'> = {}): HostResponse =>
+  ({ requestId, ok: false, error: { kind, message, ...about } })
+
+/** A Task's effective Model assignment as settings reads it (ticket #129). */
+function assignmentRow(db: Database.Database, task: Task): TaskAssignment {
+  const a = readEffectiveAssignment(db, task)
+  if (a === null) return { task, source: 'default', provider: null, model: null, effort: null }
+  const { id, name, kind } = a.provider
+  return { task, source: a.source, provider: { id, name, kind }, model: a.model, effort: a.effort }
+}
+
+const noProviderWithId = (requestId: string, id: number): HostResponse => fail(requestId, 'bad_request', `no Provider has the id ${id}`)
+
+/** Why a Provider's removal is refused: the Tasks assigned to it, by name. */
+function assignedRefusal(p: Provider | null, tasks: readonly Task[]): string {
+  const names = tasks.map((t) => TASK_NAMES[t]).join(', ')
+  const who = p === null ? 'This Provider' : `"${p.name}"`
+  return `${who} cannot be removed while ${tasks.length === 1 ? 'a Task is' : 'Tasks are'} assigned to it: ${names}. ` +
+    'Put them on another Provider or back on their default first.'
+}
 
 export async function handleRequest(deps: HandlerDeps, req: HostRequest): Promise<HostResponse> {
   // Before the replay lookup: a refused database is not read either.
@@ -91,7 +143,7 @@ export async function handleRequest(deps: HandlerDeps, req: HostRequest): Promis
     try { return JSON.parse(cached.value) as HostResponse } catch { /* fall through and recompute */ }
   }
 
-  const response = await compute(deps, req)
+  const response = AI_METHODS.has(req.method) ? await computeCounted(deps, req) : await compute(deps, req)
   if (response.ok) {
     const stored = safe(() => putCachedResponse(deps.db, req.requestId, JSON.stringify(response)))
     if (!stored.ok) log('warn', 'could not cache response', { requestId: req.requestId })
@@ -115,6 +167,10 @@ export async function handleRaw(deps: HandlerDeps, raw: unknown): Promise<HostRe
 function logResolution(method: 'resolve.first' | 'resolve.mapping', params: ResolveParams): void {
   log('info', method, { ats: params.ats ?? 'generic', epoch: params.epoch, fields: params.fields.length })
 }
+
+/** Until the API key ticket lands, a Provider uses the sign-in its config
+ *  home holds (spec #120). */
+const API_KEY_NOT_YET = 'An API key Provider is not available yet: a Provider uses the sign-in its CLI already holds.'
 
 const noMail = (requestId: string): HostResponse => fail(requestId, 'process', 'this Native host has no Mail account driver')
 
@@ -198,8 +254,7 @@ async function compute(deps: HandlerDeps, req: HostRequest): Promise<HostRespons
         }
         // The reply names the model that wrote the Draft, so the Side panel
         // can keep it beside the text (spec #66).
-        const model = deps.models.generate
-        const { draft, missing } = await runGeneration(deps.runner, input, { model })
+        const { draft, missing, model } = await runGeneration(deps.ai, input)
         // The gap the writer named rides beside the Draft, whatever the Draft
         // check makes of it: the two are independent (spec #98).
         const gap = missing === null ? {} : { missing }
@@ -207,17 +262,20 @@ async function compute(deps: HandlerDeps, req: HostRequest): Promise<HostRespons
         // failure degrades to the unchecked draft — codex never blocks
         // generation. A flagged sentence reaches the reply only when the final
         // Draft contains it (ADR 0004: the Draft is still shown, with the warning).
-        let reply: { draft: string; model: string; unsupportedClaims?: string[]; missing?: string } = { draft, model, ...gap }
+        let reply: GenerateResult = { draft, model, ...gap }
         try {
-          const checked = await reviewDraft(deps.codex, input, draft, { model: deps.models.reviewDraft, retryTransient: false })
+          const checked = await reviewDraft(deps.ai, 'reviewDraft', input, draft)
           const final = sanitizeDraft(checked.draft)
           const unsupportedClaims = claimsInDraft(final, checked.unsupported)
+          // The check flagged something the user sees (ticket #133).
+          if (unsupportedClaims.length > 0) checked.markFlagged()
           reply = unsupportedClaims.length === 0 ? { draft: final, model, ...gap } : { draft: final, model, unsupportedClaims, ...gap }
         } catch (e) {
-          const kind = e instanceof CodexError || e instanceof ClaudeError ? e.kind : 'process'
-          log('warn', 'Draft check failed; returning unreviewed draft', {
-            kind, message: e instanceof Error ? e.message : String(e),
-          })
+          // The reply says why the check did not run, and on which Provider
+          // (ticket #129). The Draft still ships unchecked.
+          const checkFailure = describeFailure(e, 'reviewDraft')
+          log('warn', 'Draft check failed; returning unreviewed draft', { kind: checkFailure.kind, message: checkFailure.message })
+          reply = { ...reply, checkFailure }
         }
         return ok(req.requestId, reply)
       }
@@ -253,7 +311,7 @@ async function compute(deps: HandlerDeps, req: HostRequest): Promise<HostRespons
       // prompt: the host reads nothing from the Profile for it.
       case 'option.pick': {
         const { label, value, options } = req.params
-        const position = await runOptionPick(deps.codex, { label, value, options }, { model: deps.models.optionPick, timeoutMs: 120_000 })
+        const position = await runOptionPick(deps.ai, { label, value, options }, { timeoutMs: 120_000 })
         return ok(req.requestId, { position })
       }
 
@@ -261,7 +319,7 @@ async function compute(deps: HandlerDeps, req: HostRequest): Promise<HostRespons
       // carries reaches the prompt, all of it page content. The reply is a
       // position inside the list or none: never an address.
       case 'applyAddress.pick': {
-        const position = await runApplyAddressPick(deps.codex, req.params, { model: deps.models.applyAddressPick, timeoutMs: 120_000 })
+        const position = await runApplyAddressPick(deps.ai, req.params, { timeoutMs: 120_000 })
         return ok(req.requestId, { position })
       }
 
@@ -271,7 +329,7 @@ async function compute(deps: HandlerDeps, req: HostRequest): Promise<HostRespons
       case 'email.draft': {
         const profile = getProfile(db)
         const out = await draftApplicationEmail(
-          { writer: deps.runner, checker: deps.runner, models: { writer: deps.models.applicationEmail, checker: deps.models.applicationEmailCheck } },
+          deps.ai,
           {
             jobText: req.params.jobText,
             company: req.params.company,
@@ -328,6 +386,7 @@ async function compute(deps: HandlerDeps, req: HostRequest): Promise<HostRespons
           url: req.params.url, company: req.params.company, jobTitle: req.params.jobTitle,
           channel: req.params.channel ?? (handed === undefined ? 'form' : 'email'),
           proseAnswers: req.params.proseAnswers ?? [],
+          ...(req.params.sessionId === undefined ? {} : { sessionId: req.params.sessionId }),
           ...(handed === undefined ? {} : {
             email: {
               ...handed, senderAddress: null, attachmentNames: [], gmailMessageId: null, gmailThreadId: null, route: 'mail_app' as const,
@@ -344,6 +403,82 @@ async function compute(deps: HandlerDeps, req: HostRequest): Promise<HostRespons
 
       case 'applied.list':
         return ok(req.requestId, { jobs: listApplied(db) })
+
+      // A Session's record (spec #120): an upsert by id. The answer is the
+      // record as it now stands.
+      case 'session.record':
+        return ok(req.requestId, recordSession(db, req.params))
+
+      // Discard ends the Session as discarded. An end already recorded stays.
+      case 'session.discard':
+        return ok(req.requestId, endSession(db, req.params.id, 'discarded'))
+
+      // A Session's Usage (ticket #133): its tokens per model and its AI calls.
+      case 'usage.session':
+        return ok(req.requestId, readSessionUsage(db, req.params.id))
+
+      // Every Provider's Limit windows (ticket #134). A Provider whose
+      // reading fails or times out is reported unavailable; the rest answer.
+      case 'limits.list':
+        if (deps.pool === undefined) return fail(req.requestId, 'process', 'this Native host has no Provider drivers')
+        return ok(req.requestId, await readAllLimits(db, deps.pool, deps.limitsTimeoutMs))
+
+      // Providers (ticket #127). A change reaches every Native host process
+      // at its next AI call: each compares its drivers with the rows then.
+      case 'providers.list':
+        return ok(req.requestId, {
+          providers: listProviders(db),
+          bootstrapPaths: { claude: deps.config.claudePath, codex: deps.config.codexPath },
+        })
+
+      case 'providers.add': {
+        if (req.params.auth === 'apiKey') return fail(req.requestId, 'bad_request', API_KEY_NOT_YET)
+        const { kind, name, binaryPath } = req.params
+        return ok(req.requestId, addProvider(db, { kind, name, binaryPath, configHome: req.params.configHome ?? '', auth: 'signIn' }))
+      }
+
+      case 'providers.edit': {
+        const { id, ...patch } = req.params
+        if (patch.auth === 'apiKey') return fail(req.requestId, 'bad_request', API_KEY_NOT_YET)
+        const edited = editProvider(db, id, patch)
+        return edited === null ? fail(req.requestId, 'bad_request', `no Provider has the id ${id}`) : ok(req.requestId, edited)
+      }
+
+      // A Provider a Task is assigned to is refused, and the refusal names
+      // the Tasks (ticket #129).
+      case 'providers.remove': {
+        const { id } = req.params
+        const provider = getProvider(db, id)
+        const out = removeProvider(db, id)
+        if (out.removed) return ok(req.requestId, { removed: id })
+        return out.missing ? noProviderWithId(req.requestId, id) : fail(req.requestId, 'bad_request', assignedRefusal(provider, out.assignedTo))
+      }
+
+      // A Provider's models, live from its driver (ticket #129).
+      case 'providers.models': {
+        if (deps.pool === undefined) return fail(req.requestId, 'process', 'this Native host has no Provider drivers')
+        const provider = getProvider(db, req.params.id)
+        if (provider === null) return noProviderWithId(req.requestId, req.params.id)
+        await deps.pool.sync(listProviders(db))
+        const driver = await deps.pool.driverFor(provider)
+        return ok(req.requestId, { models: await driver.listModels() })
+      }
+
+      // Model assignments (ticket #129): only what the user chose is stored;
+      // the rest is worked out from the Providers that exist now.
+      case 'assignments.list':
+        return ok(req.requestId, { assignments: TASKS.map((task) => assignmentRow(db, task)) })
+
+      case 'assignments.set': {
+        const { task, providerId, model, effort } = req.params
+        if (getProvider(db, providerId) === null) return noProviderWithId(req.requestId, providerId)
+        setAssignment(db, { task, providerId, model, effort })
+        return ok(req.requestId, assignmentRow(db, task))
+      }
+
+      case 'assignments.reset':
+        resetAssignment(db, req.params.task)
+        return ok(req.requestId, assignmentRow(db, req.params.task))
 
       // One Applied job's stored texts, read when the user opens it, so the
       // list stays small.
@@ -364,7 +499,7 @@ async function compute(deps: HandlerDeps, req: HostRequest): Promise<HostRespons
       }
 
       case 'facts.extract':
-        return ok(req.requestId, await runFactsExtract(deps.codex, req.params.cvText, { model: deps.models.factsExtract, timeoutMs: 240_000 }))
+        return ok(req.requestId, await runFactsExtract(deps.ai, req.params.cvText, { timeoutMs: 240_000 }))
 
       // The Mail account (spec #66). Its secrets never reach a response.
       case 'mail.status':
@@ -403,9 +538,10 @@ async function compute(deps: HandlerDeps, req: HostRequest): Promise<HostRespons
     const never: never = req
     return fail((never as HostRequest).requestId, 'bad_request', 'unknown method')
   } catch (e) {
-    if (e instanceof ClaudeError) return fail(req.requestId, e.kind, e.message)
-    // Every CodexError kind exists in HOST_ERROR_KINDS, so the mapping is 1:1.
-    if (e instanceof CodexError) return fail(req.requestId, e.kind, e.message)
+    // An AI call's failure names its Task and its Provider (ticket #129).
+    if (e instanceof AiCallError) {
+      return e.task === null ? fail(req.requestId, e.kind, e.message) : fail(req.requestId, e.kind, e.message, { task: e.task, provider: e.provider })
+    }
     const mail = asMailError(e)
     if (mail !== null) {
       log('warn', 'mail request failed', { method: req.method, kind: mail.kind, message: mail.message })

@@ -80,3 +80,105 @@ Cut, because the page has nothing for it to do yet:
 - "Restore device defaults", the scope bar, title-row actions, the "Advanced" row
   and the two-pane group: no setting here has a default, a scope, an add action,
   extra rows or a list to choose from.
+
+## The Providers section (spec #120, ticket #135)
+
+Transcribed from the owner's screenshot of T3 Code's Providers section, taken on
+2026-11-18 with the seven above, at the same scale. The spine is that one
+screenshot; the page frame stays as recorded above. Account names, addresses and
+machine names in the screenshot are left out of this file.
+
+### Inventory
+
+| Slot | Record |
+| --- | --- |
+| Scope bar | "Applying settings for" and two outline dropdowns, above the title. |
+| Title row | "Providers", the section title's size and weight, then a 16px `+` icon 8px after it. At the row's right end two muted text actions, about 14px: "Update all", then a circular-arrow icon and "Checked 2m ago". |
+| Group | One rounded rectangle across the whole content column (about 850px), split in two panes by a 1px vertical hairline. The left pane is about 270px, the right takes the rest. |
+| List row | About 80px tall with its wrapped second line, padding about 16px by 20px. A 20px kind icon at the left. Line one: the Provider's display name, about 15px medium, cut with an ellipsis when long, then its version in monospace, muted, 8px after. Line two, muted, about 13px: "Authenticated · <plan> Subscription", wrapping inside the pane. A switch at the right, vertically centred. Rows divided by full-width hairlines. |
+| List row, current | The chosen row's ground is one step lighter than the pane's. No outline, no accent. |
+| List, last row | A `+` icon and "Add provider" at regular weight, no hairline under it. |
+| Detail header | The kind icon and the display name, about 17px semibold; the version in monospace at the right end. No hairline under it. |
+| Status row | Title "Status", then a muted line "Authenticated as <account> · <plan> Subscription". A hairline under it. |
+| Field row | Title at the left (about 15px medium), with a muted one- or two-line description under it when the field needs one ("Path to the Codex binary used by this instance."). An outline text field at the right, about 220px wide and 28px tall, 8px radius, its value in regular text. Rows divided by full-width hairlines. "Display name" has no description. |
+| Sub-heading | "Runtime", the section title's size, inside the pane, with about 40px above it and no hairline: it opens a run of field rows (binary path, home path, a second home path, launch arguments). |
+| Saving | No Save button anywhere in the pane: a field's value is the setting. |
+| Remove | Not in view. |
+
+### Absence list
+
+Not in the screenshot, and so not in the section: no filled button, no badge or
+pill on a row, no coloured status dot (the state is words on the muted line), no
+shadow, no card per Provider, no modal for adding one.
+
+### What the section takes
+
+| Section part | Traces to |
+| --- | --- |
+| Title "Providers" over one two-pane group | Title row, Group |
+| A muted sentence under the title: a Provider uses the sign-in its CLI home already holds, and the tool never signs in | Intro line (Projects), the ticket's text |
+| "Check again" with the circular-arrow icon, a muted text action at the title row's right end | Title row's "Checked 2m ago" action; relabelled, because the page re-runs the Self-check on demand and keeps no clock |
+| A list row per Provider: name, then its kind muted in the version's slot; under it the state in words: "Signed in · <account type> · <plan>", or "Not installed" or "Signed out" with the detail line under it | List row (the kind replaces the version, which the Self-check does not read) |
+| The chosen row on a lighter ground | List row, current |
+| "+ Add provider" as the list's last row | List, last row |
+| The chosen Provider's pane: name with its kind at the right end, a Status row, a Display name row, the "Runtime" sub-heading, a Binary path row and a Config home row, each with its description | Detail header, Status row, Field row, Sub-heading |
+| A field saves when it loses focus or on Enter | Saving |
+| "Remove" as an outline button in a last row of the pane | Field row geometry, the ticket's remove; the reference has none in view |
+| The add form in the right pane: a Kind dropdown row, then the same field rows, then "Add provider" as an outline button | Field row, the scope bar's outline dropdown, the ticket's add; the form's controls take the Mail section's defaults |
+| An error in the section, under the title, in the Mail section's alert style | The Mail section |
+| Providers in the nav with a 16px line icon | Nav items |
+
+Cut: the scope bar (one machine, one scope), "Update all" (the tool installs
+nothing), the version (not read), the per-row switch (a Provider has no on/off),
+the brand icons (the kind is named in words), the `+` beside the title (the
+list's last row adds), the second home path and launch arguments (a Provider has
+neither), and a nav group label (the page has two sections).
+
+## The Model assignments section (spec #120, ticket #136)
+
+Transcribed from the Models part of T3 Code's Providers section: the bottom of a
+Provider's right pane, below "Environment". No screenshot was attached to the
+ticket, so it was captured from the running app on 2026-12-12, for a Codex and
+a Claude Provider, at 2880 by 1648 device pixels. The captures stay outside the
+repo. The spine is that Models part; the page frame stays as recorded above.
+
+### Inventory
+
+| Slot | Record |
+| --- | --- |
+| Heading | "Models", the sub-heading size of "Runtime" and "Environment" (about 17px semibold), about 40px of space above it, no hairline. |
+| Intro | One muted sentence under the heading, about 13px, two lines at most: where the model choices are kept and who shares them. |
+| Toolbar | A rounded outline "Filter models" text field at the left, about 225px by 28px. At the right, a muted text action "Disable all", then a muted count, "14 models · 2 favorites". |
+| Add action | A muted text action with a leading `+`, "Add custom model", right-aligned on its own line under the toolbar. |
+| Group labels | "Favorites" and "All", muted, about 13px, left-aligned with the rows, with extra space above "All". |
+| Model row | One line, about 28px apart, no hairlines between rows. Left to right: a 12px star (filled amber for a favourite, grey outline otherwise), the model's display name at full contrast, about 15px, then its id in monospace, muted, 8px after. At the right: a muted label ("Fast mode") where the model has it, two small arrow icons that reorder, then a pill switch. |
+| Disabled controls | The first row's up arrow and the last row's down arrow are muted further. |
+| Effort | Not in view. The pane offers no effort choice and no default-model dropdown. |
+| Custom model | Only the "Add custom model" action, which was left closed. |
+
+### Absence list
+
+Not in the Models part, and so not in the section: no card per model, no
+hairlines between model rows, no badge or pill (the "Fast mode" mark is muted
+words), no filled button, no icon beside a row's text but the star.
+
+### What the section takes
+
+| Section part | Traces to |
+| --- | --- |
+| Title "Model assignments" and one muted sentence under it: the default follows the Providers that exist, and a change is used at the next AI call | Heading, Intro |
+| One row per Task, in the Task list's order, the Task's glossary name at full contrast | Model row (the model's name becomes the Task's) |
+| Under the Task's name, muted: "Default" or "Chosen", and for a chosen row a "Reset" text action after it | Model row's muted label ("Fast mode"), the toolbar's muted text action ("Disable all") |
+| The row's controls at its right: three outline dropdowns, Provider, Model and Effort | The Chat section's outline dropdowns (graft), the Providers section's field-row geometry |
+| The model dropdown lists each model by display name; its last choice, "Other model id…", opens an outline monospace field for a typed id | Model row's name and monospace id, "Add custom model" |
+| The Effort dropdown's first choice is the model's default, named "Default", with the default's own name after it when the Provider names one | The ticket; the reference has no effort control |
+| A muted line under the controls when a Provider's list cannot be read | Intro's muted line |
+| The same-model warning, one amber line under the row's controls | The Providers section's signed-out state words (amber, words, no dot) |
+| The row an anchor names on a ground one step lighter, as the Providers list's current row | The Providers section's current list row |
+| One group around the rows, with hairlines between them | The page frame's Group (graft): the section stands alone on the page, not inside a pane |
+| Model assignments in the nav with a 16px line icon | Nav items |
+
+Cut: the filter field and the count (eight fixed rows need no filter), the
+group labels (the rows keep the Task list's order, defaults and choices mixed),
+the star, the reorder arrows and the switch (a Task's model is a choice, not a
+favourite, an order or an on/off), and "Disable all".

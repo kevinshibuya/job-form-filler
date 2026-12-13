@@ -68,11 +68,15 @@ function readPickOwed(
   return { handle: resolution.handle, label: field?.label ?? '', value, options }
 }
 
-/** Ask the host for the pick. Never throws: a lost or malformed reply is a failed pick. */
-export async function requestPick(port: HostPort | null | undefined, req: PickRequest): Promise<PickOutcome> {
+/** Ask the host for the pick, in the Session it is made for (spec #120).
+ *  Never throws: a lost or malformed reply is a failed pick. */
+export async function requestPick(port: HostPort | null | undefined, req: PickRequest, sessionId?: string): Promise<PickOutcome> {
   if (port === null || port === undefined) return { kind: 'failed', message: 'no host' }
   try {
-    const r = await port.request('option.pick', { label: req.label, value: req.value, options: req.options })
+    const r = await port.request('option.pick', {
+      label: req.label, value: req.value, options: req.options,
+      ...(sessionId === undefined ? {} : { sessionId }),
+    })
     if (!r.ok) return { kind: 'failed', message: r.error.message }
     const parsed = OptionPickResultSchema.safeParse(r.result)
     if (!parsed.success) return { kind: 'failed', message: 'the pick came back malformed' }

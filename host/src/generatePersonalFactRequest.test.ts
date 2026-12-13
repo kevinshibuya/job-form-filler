@@ -1,42 +1,34 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach } from 'vitest'
 import type Database from 'better-sqlite3'
-import type { HostResponse } from '@jff/shared'
+import type { HostResponse, Task } from '@jff/shared'
 import { openDb, setProfile } from './db/repos.js'
 import { handleRaw, type HandlerDeps } from './handlers.js'
-import { resolveModels } from './llm/models.js'
+import { aiOn, scriptedProvider, type FakeProvider } from './testing/fakeAi.js'
 
 // Seam 1 of spec #98: the `generate` request through the host's request
-// handler, with a real in-memory database and fake model runners. What is
+// handler, with a real in-memory database and the scripted fake Provider. What is
 // asserted is the instruction the writer is handed for the Field's kind, and
 // the reply the Side panel receives.
 
 let db: Database.Database
 let deps: HandlerDeps
-let writerPrompts: string[]
-let checkPrompts: string[]
-let checkReply: { draft: string; unsupported: string[] }
+let provider: FakeProvider
 
-const writer = vi.fn()
-const checker = vi.fn()
+/** The prompts of one Task's calls, in order. */
+const promptsOf = (task: Task): string[] => provider.callsOf(task).map((c) => c.prompt)
+let checkReply: { draft: string; unsupported: string[] }
 
 const DRAFT = 'Yes, I have worked with TypeScript 4 and 5.'
 
 beforeEach(() => {
   db = openDb(':memory:')
   setProfile(db, { fullName: 'Ada Lovelace', email: 'ada@example.com', phone: '+15550100' })
-  writerPrompts = []
-  checkPrompts = []
   checkReply = { draft: DRAFT, unsupported: [] }
-  writer.mockReset()
-  writer.mockImplementation(async (prompt: string) => { writerPrompts.push(prompt); return { draft: DRAFT } })
-  checker.mockReset()
-  checker.mockImplementation(async (prompt: string) => { checkPrompts.push(prompt); return checkReply })
+  provider = scriptedProvider({ tasks: { generate: { reply: { draft: DRAFT, missing: null } }, reviewDraft: () => ({ reply: checkReply }) } })
   deps = {
     db,
-    runner: { complete: writer } as unknown as HandlerDeps['runner'],
-    codex: { complete: checker } as unknown as HandlerDeps['codex'],
-    models: resolveModels({}),
-    config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt', models: {} },
+    ai: aiOn(provider),
+    config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt' },
     selfCheckFn: async () => { throw new Error('not used') },
   }
 })
@@ -73,23 +65,23 @@ describe('A generate request drafts by the kind of Field it is for', () => {
   it('hands the writer the personal-fact rules for a Personal-fact Field', async () => {
     const r = await generate({ fieldClass: 'personal_fact' })
     expect(r).toMatchObject({ ok: true, result: { draft: DRAFT } })
-    expect(writerPrompts).toHaveLength(1)
-    expectPersonalFactRules(writerPrompts[0]!)
+    expect(promptsOf('generate')).toHaveLength(1)
+    expectPersonalFactRules(promptsOf('generate')[0]!)
   })
 
   it('hands the Draft check the same length rule as the writer', async () => {
     await generate({ fieldClass: 'personal_fact' })
-    expect(checkPrompts).toHaveLength(1)
-    expect(checkPrompts[0]).not.toMatch(/60 to 150 words/)
-    expect(checkPrompts[0]).toMatch(/one to three direct sentences/)
+    expect(promptsOf('reviewDraft')).toHaveLength(1)
+    expect(promptsOf('reviewDraft')[0]).not.toMatch(/60 to 150 words/)
+    expect(promptsOf('reviewDraft')[0]).toMatch(/one to three direct sentences/)
     await generate({ fieldClass: 'prose' })
-    expect(checkPrompts[1]).toMatch(/60 to 150 words/)
+    expect(promptsOf('reviewDraft')[1]).toMatch(/60 to 150 words/)
   })
 
   it('hands the writer the prose rules, unchanged, for a Prose Field', async () => {
     const r = await generate({ fieldClass: 'prose', questionRaw: 'Why do you want to work at Acme?' })
     expect(r).toMatchObject({ ok: true })
-    const prompt = writerPrompts[0]!
+    const prompt = promptsOf('generate')[0]!
     expect(prompt).toMatch(/60 to 150 words/)
     expect(prompt).toMatch(/refusing a subjective question is forbidden/i)
     expect(prompt).toMatch(/If a FACTUAL question has no basis in those blocks, say what is missing plainly in one sentence/)
@@ -99,7 +91,7 @@ describe('A generate request drafts by the kind of Field it is for', () => {
   it('drafts a request with no label as a personal fact', async () => {
     const r = await generate()
     expect(r).toMatchObject({ ok: true, result: { draft: DRAFT } })
-    expectPersonalFactRules(writerPrompts[0]!)
+    expectPersonalFactRules(promptsOf('generate')[0]!)
   })
 
   it('refuses a label outside the two values as a bad request, and calls no model', async () => {
@@ -107,8 +99,7 @@ describe('A generate request drafts by the kind of Field it is for', () => {
       const r = await generate({ fieldClass })
       expect(r, String(fieldClass)).toMatchObject({ ok: false, error: { kind: 'bad_request' } })
     }
-    expect(writer).not.toHaveBeenCalled()
-    expect(checker).not.toHaveBeenCalled()
+    expect(provider.calls).toEqual([])
   })
 })
 
@@ -117,8 +108,8 @@ describe('The Draft check reads a personal-fact Draft', () => {
     const flagged = 'I need no accommodation.'
     checkReply = { draft: `${DRAFT} ${flagged}`, unsupported: [flagged] }
     const r = await generate({ fieldClass: 'personal_fact' })
-    expect(checkPrompts).toHaveLength(1)
-    expect(checkPrompts[0]).toContain(DRAFT)
+    expect(promptsOf('reviewDraft')).toHaveLength(1)
+    expect(promptsOf('reviewDraft')[0]).toContain(DRAFT)
     expect(r).toMatchObject({ ok: true, result: { draft: `${DRAFT} ${flagged}`, unsupportedClaims: [flagged] } })
   })
 })

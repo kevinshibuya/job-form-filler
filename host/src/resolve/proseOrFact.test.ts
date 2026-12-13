@@ -1,15 +1,14 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach } from 'vitest'
 import type Database from 'better-sqlite3'
 import type { EnumField, HostRequest, HostResponse, Resolution } from '@jff/shared'
 import { openDb, setProfile, upsertAnswer } from '../db/repos.js'
 import { handleRequest, type HandlerDeps } from '../handlers.js'
-import { ClaudeError } from '../llm/claudeCli.js'
-import { CodexError } from '../llm/codexCli.js'
-import { resolveModels } from '../llm/models.js'
+import { aiAnswering } from '../testing/stubDriver.js'
+import { mappingReply, aiOn, scriptedProvider, type FakeProvider } from '../testing/fakeAi.js'
 import { normalizeQuestion } from './normalize.js'
 
 // Seam 2 of spec #5: the Resolution requests go through the host's request
-// handler with a real in-memory database and a fake Mapping runner. What is
+// handler with a real in-memory database and the scripted fake Provider. What is
 // asserted is what the panel receives: whether a Field Mapping matched to
 // nothing is a Prose Field or a Personal-fact Field. The label picks the rules
 // a Draft is written under (spec #98); it never decides whether one is offered.
@@ -18,28 +17,23 @@ type Entry = Record<string, unknown> & { ref: string }
 
 let db: Database.Database
 let deps: HandlerDeps
-let prompts: string[]
+let provider: FakeProvider
 /** What the fake Mapping replies for one ref of the prompt. */
 let reply: (ref: string) => Entry
-const mapping = vi.fn()
+/** The prompts of every Mapping call, in order. */
+const prompts = (): string[] => provider.callsOf('mapping').map((c) => c.prompt)
 
 beforeEach(() => {
   db = openDb(':memory:')
   setProfile(db, { fullName: 'Ada Lovelace', email: 'ada@example.com', phone: '+15550100' })
-  prompts = []
   reply = (ref) => ({ ref, decision: 'custom', knownKey: null, answerId: null, fieldClass: 'prose' })
-  mapping.mockReset()
-  mapping.mockImplementation(async (prompt: string) => {
-    prompts.push(prompt)
-    return [...prompt.matchAll(/^- ref=(\S+)/gm)].map((m) => reply(m[1]!))
+  provider = scriptedProvider({
+    tasks: { mapping: ({ prompt }) => ({ reply: mappingReply([...prompt.matchAll(/^- ref=(\S+)/gm)].map((m) => reply(m[1]!))) }) },
   })
-  const unused = { complete: vi.fn(async () => { throw new Error('claude is not part of Resolution') }) }
   deps = {
     db,
-    runner: unused as unknown as HandlerDeps['runner'],
-    codex: { complete: mapping } as unknown as HandlerDeps['codex'],
-    models: resolveModels({}),
-    config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt', models: {} },
+    ai: aiOn(provider),
+    config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt' },
     selfCheckFn: async () => { throw new Error('not used') },
   }
 })
@@ -85,7 +79,7 @@ describe('Mapping labels every Field it matches to nothing', () => {
 
   it('tells Mapping what each label means, with the common personal facts as its examples', async () => {
     await mapped([WHY])
-    const prompt = prompts[0]!
+    const prompt = prompts()[0]!
     expect(prompt).toMatch(/fieldClass="prose"/)
     expect(prompt).toMatch(/fieldClass="personal_fact"/)
     expect(prompt).toMatch(/technologies or versions the applicant has used/i)
@@ -98,7 +92,7 @@ describe('Mapping labels every Field it matches to nothing', () => {
 
   it('no longer names accommodation needs among its examples: the wording rule decides that', async () => {
     await mapped([WHY])
-    expect(prompts[0]!).not.toMatch(/accommodation/i)
+    expect(prompts()[0]!).not.toMatch(/accommodation/i)
   })
 
   it('leaves no label on a Field matched to a Known key or a Saved answer, whatever Mapping sent', async () => {
@@ -125,21 +119,37 @@ describe('Mapping labels every Field it matches to nothing', () => {
   })
 })
 
+/** Mapping answered by a driver that enforces nothing: `entries` of each
+ *  request's refs, or `raw` as it is. What is refused is the Native host's doing. */
+function unenforced(answer: { entries: (ref: string) => Entry } | { raw: unknown }): void {
+  deps = {
+    ...deps,
+    ai: aiAnswering((req: { prompt: string }) => 'raw' in answer
+      ? answer.raw
+      : { entries: [...req.prompt.matchAll(/^- ref=(\S+)/gm)].map((m) => answer.entries(m[1]!)) }).ai,
+  }
+}
+
 describe('Erring toward asking', () => {
-  it('makes a Field whose label is outside the two values, or missing, a Personal-fact Field', async () => {
-    reply = (ref) => {
-      if (ref === '0:1') return { ref, decision: 'custom', knownKey: null, answerId: null, fieldClass: 'essay' }
-      if (ref === '0:2') return { ref, decision: 'custom', knownKey: null, answerId: null }
-      return { ref, decision: 'custom', knownKey: null, answerId: null, fieldClass: 42 }
-    }
-    const out = await mapped([WHY, ACCOMMODATION, WORKED_HERE])
-    // One bad label is that Field's problem, not the batch's.
+  it('makes a custom Field Mapping gave no label a Personal-fact Field, and a labelled one keeps its label', async () => {
+    reply = (ref) => ({ ref, decision: 'custom', knownKey: null, answerId: null, fieldClass: ref === '0:1' ? 'prose' : null })
+    const out = await mapped([WHY, ACCOMMODATION])
     expect(out.llmError).toBeNull()
-    for (const res of out.resolutions) expect(res).toMatchObject({ tier: 'needs_input', fieldClass: 'personal_fact' })
+    expect(byFid(out.resolutions).get(1)).toMatchObject({ tier: 'needs_input', fieldClass: 'prose' })
+    expect(byFid(out.resolutions).get(2)).toMatchObject({ tier: 'needs_input', fieldClass: 'personal_fact' })
+  })
+
+  it('makes every Field of the request a Personal-fact Field when a label is outside the two values or missing, as the reply does not fit', async () => {
+    for (const bad of [{ fieldClass: 'essay' }, { fieldClass: 42 }, {}]) {
+      unenforced({ entries: (ref) => ref === '0:3' ? { ref, decision: 'custom', knownKey: null, answerId: null, ...bad } : { ref, decision: 'custom', knownKey: null, answerId: null, fieldClass: 'prose' } })
+      const out = await mapped([WHY, ACCOMMODATION, WORKED_HERE])
+      expect(out.llmError).toBeNull()
+      for (const res of out.resolutions) expect(res).toMatchObject({ tier: 'needs_input', fieldClass: 'personal_fact' })
+    }
   })
 
   it('makes every Field of the request a Personal-fact Field when Mapping fails', async () => {
-    mapping.mockImplementation(async () => { throw new CodexError('rate_limit', 'usage limit reached') })
+    provider.script.tasks = { mapping: { error: 'rate_limit', message: 'usage limit reached' } }
     const out = await mapped([WHY, ACCOMMODATION])
     expect(out.llmError).toMatchObject({ kind: 'rate_limit' })
     expect(out.resolutions).toHaveLength(2)
@@ -147,13 +157,13 @@ describe('Erring toward asking', () => {
   })
 
   it('keeps the kind of a Claude failure, so a Claude rate limit reads as a rate limit', async () => {
-    mapping.mockImplementation(async () => { throw new ClaudeError('rate_limit', 'claude subscription rate limit reached') })
+    provider.script.tasks = { mapping: { error: 'rate_limit', message: 'claude subscription rate limit reached' } }
     const out = await mapped([WHY])
-    expect(out.llmError).toEqual({ kind: 'rate_limit', message: 'claude subscription rate limit reached' })
+    expect(out.llmError).toEqual({ kind: 'rate_limit', message: 'claude subscription rate limit reached', task: 'mapping', provider: { id: 2, name: 'Codex' } })
   })
 
   it('does the same when the reply is unusable as a whole', async () => {
-    mapping.mockImplementation(async () => [{ ref: '0:1', decision: 'custom', fieldClass: 'prose' }])
+    unenforced({ raw: [{ ref: '0:1', decision: 'custom', fieldClass: 'prose' }] })
     const out = await mapped([WHY, ACCOMMODATION])
     for (const res of out.resolutions) expect(res).toMatchObject({ tier: 'needs_input', fieldClass: 'personal_fact' })
   })
@@ -162,10 +172,10 @@ describe('Erring toward asking', () => {
 describe('The Mapping reply carries no answer text', () => {
   it('drops text a reply tries to send, under any name', async () => {
     const claim = 'I have no accommodation needs.'
-    reply = (ref) => ({
+    unenforced({ entries: (ref) => ({
       ref, decision: 'custom', knownKey: null, answerId: null, fieldClass: 'personal_fact',
       value: claim, answer: claim, draft: claim, text: claim,
-    })
+    }) })
     const out = await mapped([ACCOMMODATION])
     expect(out.resolutions[0]).toMatchObject({ tier: 'needs_input', value: null, fieldClass: 'personal_fact' })
     expect(JSON.stringify(out)).not.toContain(claim)
@@ -173,7 +183,7 @@ describe('The Mapping reply carries no answer text', () => {
 
   it('does not let the label itself carry text', async () => {
     const claim = 'I have no accommodation needs.'
-    reply = (ref) => ({ ref, decision: 'custom', knownKey: null, answerId: null, fieldClass: claim })
+    unenforced({ entries: (ref) => ({ ref, decision: 'custom', knownKey: null, answerId: null, fieldClass: claim }) })
     const out = await mapped([ACCOMMODATION])
     expect(out.resolutions[0]).toMatchObject({ fieldClass: 'personal_fact' })
     expect(JSON.stringify(out)).not.toContain(claim)
@@ -205,8 +215,8 @@ describe('Mapping stays unaware of About me (spec #98)', () => {
     const aboutMe = 'I can be on site in London two days a week.'
     await request('aboutMe.set', { text: aboutMe })
     const out = await mapped([WHY, WORKED_HERE, field(9, 'About me')])
-    expect(prompts.length).toBeGreaterThan(0)
-    for (const prompt of prompts) {
+    expect(prompts().length).toBeGreaterThan(0)
+    for (const prompt of prompts()) {
       expect(prompt).not.toContain(aboutMe)
       expect(prompt).not.toContain('ABOUT ME')
     }

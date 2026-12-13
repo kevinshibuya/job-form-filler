@@ -169,10 +169,14 @@ test('a real submit pushes a per-tab-per-frame snapshot into storage.session', a
     await t.target.click('#submit_app')
     await expect(t.target.locator('#application-confirmation')).toBeVisible()
 
-    const stored = await t.panel.evaluate(() => chrome.storage.session.get(null)) as
-      Record<string, { epoch: number; values: Record<string, string> }>
+    // The content script hands the snapshot to the service worker, which
+    // writes it to storage.session without awaiting anything the page sees:
+    // wait for the write rather than racing it on a loaded machine.
     const key = `jff:snap:${t.tabId}:0`
-    expect(Object.keys(stored)).toContain(key)
+    const read = () => t.panel.evaluate(() => chrome.storage.session.get(null)) as
+      Promise<Record<string, { epoch: number; values: Record<string, string> }>>
+    await expect.poll(async () => Object.keys(await read()), { timeout: 15_000 }).toContain(key)
+    const stored = await read()
     expect(stored[key]!.epoch).toBe(40)
     expect(Object.values(stored[key]!.values)).toContain('typed by hand')
   } finally {

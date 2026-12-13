@@ -1,9 +1,9 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach } from 'vitest'
 import type Database from 'better-sqlite3'
 import type { EnumField, FieldHandle, Resolution } from '@jff/shared'
-import { openDb, setAnswerBank, setProfile, upsertAnswer } from '../db/repos.js'
+import { openDb, setProfile, upsertAnswer } from '../db/repos.js'
 import { handleRequest, type HandlerDeps } from '../handlers.js'
-import { resolveModels } from '../llm/models.js'
+import { mappingReply, aiOn, scriptedProvider, type FakeProvider } from '../testing/fakeAi.js'
 import { normalizeQuestion } from './normalize.js'
 
 // Ticket #28 at the Native host seam (spec #6, testing decision 2): a Saved
@@ -12,35 +12,32 @@ import { normalizeQuestion } from './normalize.js'
 // Needs input. Where the Options are not known at Scan (a dropdown that loads
 // them on open) the answer goes on to Fill, whose miss the Side panel handles.
 // Requests go through the host's request handler with a real in-memory
-// database and a fake Mapping runner; what is asserted is what the panel would
+// database and the scripted fake Provider; what is asserted is what the panel would
 // receive.
 
 type Decision = { decision: 'known_key' | 'reuse_answer' | 'custom'; knownKey?: string; answerId?: number }
 
 let db: Database.Database
 let deps: HandlerDeps
-let mapping: ReturnType<typeof vi.fn>
-let claude: ReturnType<typeof vi.fn>
+let provider: FakeProvider
 let decide: (ref: string) => Decision
 
 beforeEach(() => {
   db = openDb(':memory:')
   setProfile(db, { fullName: 'Ada Lovelace', email: 'ada@example.com', phone: '+15550100' })
   decide = () => ({ decision: 'custom' })
-  mapping = vi.fn(async (prompt: string) => {
+  const mapping = (prompt: string) => {
     const refs = [...prompt.matchAll(/^- ref=(\S+)/gm)].map((m) => m[1]!)
     return refs.map((ref) => {
       const d = decide(ref)
       return { ref, decision: d.decision, knownKey: d.knownKey ?? null, answerId: d.answerId ?? null }
     })
-  })
-  claude = vi.fn(async () => { throw new Error('claude is not part of Resolution') })
+  }
+  provider = scriptedProvider({ tasks: { mapping: ({ prompt }) => ({ reply: mappingReply(mapping(prompt)) }) } })
   deps = {
     db,
-    runner: { complete: claude } as unknown as HandlerDeps['runner'],
-    codex: { complete: mapping } as unknown as HandlerDeps['codex'],
-    models: resolveModels({}),
-    config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt', models: {} },
+    ai: aiOn(provider),
+    config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt' },
     selfCheckFn: async () => { throw new Error('not used') },
   }
 })

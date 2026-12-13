@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import type { AppliedTexts, HostResponse, MailSendParams, MailSendResult, MailSendSent, MailSendersResult } from '@jff/shared'
 import { getMailAccount, getSendAttempt, listApplied, openDb, saveMailAccount, setProfile } from './db/repos.js'
 import { handleRaw, type HandlerDeps } from './handlers.js'
-import { resolveModels } from './llm/models.js'
+import { aiOn, scriptedProvider } from './testing/fakeAi.js'
 import { log } from './log.js'
 import { createMailRequests } from './mail/requests.js'
 import { createFakeMailDriver, mailError, type FakeMailDriver } from '../testing/jffFakeMail/driver.mjs'
@@ -59,13 +59,10 @@ let deps: HandlerDeps
 const dirs: string[] = []
 
 function depsOn(database: Database.Database): HandlerDeps {
-  const unused = { complete: vi.fn(async () => { throw new Error('no model call here') }) }
   return {
     db: database,
-    runner: unused as unknown as HandlerDeps['runner'],
-    codex: unused as unknown as HandlerDeps['codex'],
-    models: resolveModels({}),
-    config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt', models: {} },
+    ai: aiOn(scriptedProvider()),
+    config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt' },
     selfCheckFn: async () => { throw new Error('not used') },
     mail: createMailRequests({ driver, secrets, now: () => new Date(CONNECTED_AT), timeout: () => new Promise(() => {}) }),
   }

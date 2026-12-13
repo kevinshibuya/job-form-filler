@@ -12,7 +12,7 @@ import { startHost } from './hostBridge'
  * repeated on the page, and an unrelated footer address. The Native host
  * runs from the test-only entry, which hands its start function the fake
  * Mail account driver and the fake secret store: no request reaches Google
- * and nothing touches the Keychain. The stub CLIs under e2e/bin answer the
+ * and nothing touches the Keychain. The scripted fake Provider answers the
  * Apply address pick and the Application email.
  */
 
@@ -39,17 +39,24 @@ async function tabIdForUrl(ext: LaunchedExtension, needle: string): Promise<numb
 }
 
 // One Chromium with the unpacked extension, a real host child process and
-// three stub CLI calls: the same envelope as the full loop.
+// three fake Provider calls: the same envelope as the full loop.
 test.describe.configure({ timeout: 240_000 })
 
 test('a Job posting with no form goes from Scan to a sent Application email and an Applied job', async () => {
   const fixtures = await startFixtureServer('fixtures/email')
-  const host = await startHost({ fakeMail: true, address: 'address-1' })
+  const host = await startHost({ address: 'address-1' })
   const ext = await launchWithExtension()
 
   try {
     seedOnboardedProfile(host.dbPath)
     await seedResume(ext)
+
+    // The first start created one Provider of each kind: the fake reads as
+    // installed and signed in at both bootstrap paths.
+    const providers = await host.request({ requestId: crypto.randomUUID(), method: 'providers.list', params: {} })
+    expect(providers).toMatchObject({ ok: true })
+    expect((providers as { result: { providers: { kind: string; name: string }[] } }).result.providers.map((p) => [p.kind, p.name]))
+      .toEqual([['claude', 'Claude Code'], ['codex', 'Codex']])
 
     // Connect the fake Mail account through the Native host's own requests,
     // as the settings page does: the sign-in returns at once.
@@ -142,7 +149,7 @@ test('a Job posting with no form goes from Scan to a sent Application email and 
 
     // The real Native host ran, from the test-only entry, and no request
     // left it: the fake driver makes none, and the entry refuses any other.
-    expect(host.stderr.join('')).toMatch(/test-only entry: fake Mail account/)
+    expect(host.stderr.join('')).toMatch(/test-only entry: fake Provider, fake Mail account/)
     expect(host.stderr.join('')).toMatch(/host started/)
     expect(host.networkCalls()).toEqual([])
     expect(ext.consoleErrors).toEqual([])

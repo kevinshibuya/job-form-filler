@@ -1,15 +1,15 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach } from 'vitest'
 import type { EnumField, Resolution, WidgetKind } from '@jff/shared'
 import type Database from 'better-sqlite3'
 import { openDb, setProfile } from '../db/repos.js'
 import { handleRequest, type HandlerDeps } from '../handlers.js'
-import { resolveModels } from '../llm/models.js'
+import { mappingReply, aiOn, scriptedProvider } from '../testing/fakeAi.js'
 
 // Ticket #30: the Resolution of a phone Field carries, beside the international
 // form, the calling code, the national number and the names of the phone's
 // country, so a Fill can set the country selector beside the phone box. Every
 // test goes through the host's request handler with a real in-memory database
-// and a fake Mapping runner (spec #6, testing decision 2). The persona is Ada
+// and the scripted fake Provider (spec #6, testing decision 2). The persona is Ada
 // Lovelace; her country is not the maintainer's.
 
 type Decision = { decision: 'known_key' | 'reuse_answer' | 'custom'; knownKey?: string }
@@ -25,18 +25,15 @@ beforeEach(() => {
     country: 'United States',
   })
   decide = () => ({ decision: 'custom' })
-  const mapping = vi.fn(async (prompt: string) =>
+  const mapping = (prompt: string) =>
     [...prompt.matchAll(/^- ref=(\S+)/gm)].map((m) => {
       const d = decide(m[1]!)
       return { ref: m[1]!, decision: d.decision, knownKey: d.knownKey ?? null, answerId: null }
-    }))
-  const unused = { complete: vi.fn(async () => { throw new Error('claude is not part of Resolution') }) }
+    })
   deps = {
     db,
-    runner: unused as unknown as HandlerDeps['runner'],
-    codex: { complete: mapping } as unknown as HandlerDeps['codex'],
-    models: resolveModels({}),
-    config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt', models: {} },
+    ai: aiOn(scriptedProvider({ tasks: { mapping: ({ prompt }) => ({ reply: mappingReply(mapping(prompt)) }) } })),
+    config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt' },
     selfCheckFn: async () => { throw new Error('not used') },
   }
 })

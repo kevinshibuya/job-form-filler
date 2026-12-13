@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { EnumFieldSchema, HostRequestSchema, HostResponseSchema, ContentMessageSchema, FillReportSchema, ResolveFirstResultSchema, ResolveMappingResultSchema, SaveItemSchema, OptionPickResultSchema, ResolutionSchema, ScanResultSchema, ApplyAddressPickResultSchema } from './messages.js'
 import { ApplyAddressCandidateSchema, ApplyAddressChoiceSchema, FoundAddressSchema, isAddressShape } from './messages.js'
-import { base64ByteLength, EMAIL_INSTRUCTION_MAX, EmailDraftResultSchema } from './messages.js'
+import { base64ByteLength, EMAIL_INSTRUCTION_MAX, EmailDraftResultSchema, GenerateResultSchema, ResolveResultSchema } from './messages.js'
 import { captureField, captureRefusal, captureResolution, CaptureSaveParamsSchema, withoutQuery } from './capture.js'
 import { JobTextReplySchema, JobTextSourceSchema } from './jobText.js'
 
@@ -144,6 +144,41 @@ describe('HostResponseSchema', () => {
     expect(() => HostResponseSchema.parse({
       requestId: 'r1', ok: false, error: { kind: 'kaboom', message: 'x' },
     })).toThrow()
+  })
+
+  it('keeps the Task and the Provider of a failed AI call through parsing (ticket #129)', () => {
+    const failure = { kind: 'rate_limit', message: 'at its limit', task: 'generate', provider: { id: 2, name: 'Claude Code (work)' } }
+    expect(HostResponseSchema.parse({ requestId: 'r1', ok: false, error: failure })).toEqual({ requestId: 'r1', ok: false, error: failure })
+    const none = { kind: 'no_provider', message: 'no Provider', task: 'mapping', provider: null }
+    expect(HostResponseSchema.parse({ requestId: 'r2', ok: false, error: none })).toEqual({ requestId: 'r2', ok: false, error: none })
+  })
+})
+
+describe('an AI failure in a reply (ticket #129)', () => {
+  const failure = { kind: 'rate_limit', message: 'at its limit', task: 'reviewDraft', provider: { id: 3, name: 'Codex' } } as const
+
+  it('the error Mapping embeds in a resolve result keeps its Task and Provider', () => {
+    const parsed = ResolveResultSchema.parse({ epoch: 1, resolutions: [], llmError: { ...failure, task: 'mapping' } })
+    expect(parsed.llmError).toEqual({ ...failure, task: 'mapping' })
+  })
+
+  it('a Field\'s Draft reply keeps why its Draft check did not run', () => {
+    const parsed = GenerateResultSchema.parse({ draft: 'I wrote the first algorithm.', model: 'claude-opus-5-5', checkFailure: failure })
+    expect(parsed.checkFailure).toEqual(failure)
+  })
+
+  it('an Application email\'s reply keeps why its check did not run, and one kept before it did still parses', () => {
+    const email = {
+      subject: 'Analyst', body: 'Dear team', model: 'claude-opus-5-5', language: 'en',
+      missingLinks: [], unsupportedClaims: [], unchecked: true,
+    }
+    const check = { ...failure, task: 'applicationEmailCheck' }
+    expect(EmailDraftResultSchema.parse({ ...email, checkFailure: check }).checkFailure).toEqual(check)
+    expect(EmailDraftResultSchema.parse(email).checkFailure).toBeUndefined()
+  })
+
+  it('refuses a Task outside the Task list', () => {
+    expect(GenerateResultSchema.safeParse({ draft: 'x', model: 'm', checkFailure: { ...failure, task: 'claudeAuthProbe' } }).success).toBe(false)
   })
 })
 
