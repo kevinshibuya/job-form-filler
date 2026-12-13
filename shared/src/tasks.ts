@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import { z } from 'zod/v3'
 
 /**
  * The Tasks: every kind of AI call the product makes (spec #120). Named once

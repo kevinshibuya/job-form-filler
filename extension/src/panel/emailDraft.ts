@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import { z } from 'zod/v3'
 import {
   EmailDraftResultSchema, EmailLanguageSchema,
   type ApplyAddressCandidate, type EmailDraftParams, type EmailDraftResult, type EmailLanguage, type HostErrorKind,

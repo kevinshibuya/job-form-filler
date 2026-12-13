@@ -1,12 +1,13 @@
 import { describe, it, expect, vi } from 'vitest'
 import { FIELD_KEYS, TASKS, type Task } from '@jff/shared'
-import { createClaudeRunner, type RunResult } from '../llm/claudeCli.js'
 import { createCodexRunner, type CodexRunResult } from '../llm/codexCli.js'
 import { everyTaskOn } from '../testing/route.js'
 import { aiAnswering } from '../testing/stubDriver.js'
+import { claudeTranscript, replayQuery, type TranscriptLine } from '../testing/claudeReplay.js'
+import { createClaudeDriver } from './claudeDriver.js'
 import { RETRY_WAIT_MS, createAiCaller, isUnfitReply, type Route, type SleepFn } from './aiCaller.js'
 import { AiCallError, UNKNOWN_USAGE, readLimitsSafely, type ProviderDriver, type ProviderKind, type RunRequest } from './driver.js'
-import { createTempClaudeDriver, createTempCodexDriver, type TempAccountIo } from './tempDrivers.js'
+import { createTempCodexDriver, type TempAccountIo } from './tempDrivers.js'
 
 // The AI caller (spec #120): a Task and a prompt in; the Task's Route (a
 // Provider's driver, a model and an effort) with the Task's reply schema, the
@@ -204,20 +205,20 @@ describe('the reply is checked against the Task\'s schema, through a driver that
   })
 })
 
-describe('a temporary driver is called once per attempt', () => {
+describe('a driver is called once per attempt', () => {
   const io: TempAccountIo = { fileExists: () => true, readAuthCache: () => null, writeAuthEntry: () => {}, now: () => new Date(0) }
 
-  it('one retried Mapping call spawns the Claude CLI twice, not four times', async () => {
-    const results: RunResult[] = [
-      { code: 0, stdout: '', stderr: '', timedOut: true },
-      { code: 0, stdout: JSON.stringify({ result: '{"entries":[]}' }), stderr: '', timedOut: false },
-    ]
-    const run = vi.fn(async () => results.shift() ?? results[0]!)
-    const runner = createClaudeRunner({ run, sleep: async () => {} })
-    const spec = { kind: 'claude' as const, binaryPath: '/bin/claude', configHome: '', auth: 'signIn' as const }
-    const ai = createAiCaller({ route: everyTaskOn(createTempClaudeDriver(spec, { io, runner })), sleep: async () => {} })
-    await expect(ai.call('mapping', 'p')).resolves.toMatchObject({ value: { entries: [] } })
-    expect(run).toHaveBeenCalledTimes(2)
+  it('one retried Mapping call starts two Claude queries, the first ended at its timeout', async () => {
+    const isResult = (l: TranscriptLine): boolean => l.type === 'message' && l.message.type === 'result'
+    const answered = claudeTranscript('schema').map((l) => (
+      isResult(l) && l.type === 'message' ? { ...l, message: { ...l.message, structured_output: { entries: [] } } } : l
+    ))
+    const replay = replayQuery({ lines: answered, holdBefore: isResult }, answered)
+    const spec = { kind: 'claude' as const, binaryPath: process.execPath, configHome: '', auth: 'signIn' as const }
+    const ai = createAiCaller({ route: everyTaskOn(createClaudeDriver(spec, { query: replay.query, env: {} })), sleep: async () => {} })
+    await expect(ai.call('mapping', 'p', { timeoutMs: 30 })).resolves.toMatchObject({ value: { entries: [] } })
+    expect(replay.queries).toHaveLength(2)
+    expect(replay.queries[0]!.closed).toBe(true)
   })
 
   it('one retried Mapping call spawns the Codex CLI twice, not four times', async () => {

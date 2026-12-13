@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { z } from 'zod'
+import { z } from 'zod/v3'
 import { buildCodexArgv, createCodexRunner, isTimeoutSignal, type CodexRunFn, type CodexRunResult } from './codexCli.js'
 
 // Production always passes a CallOpts; the tests must too, or they exercise

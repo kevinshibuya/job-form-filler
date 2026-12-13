@@ -1,27 +1,24 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { z } from 'zod'
-import { ClaudeError, createClaudeRunner, type CallOpts, type ClaudeRunner } from '../llm/claudeCli.js'
+import { z } from 'zod/v3'
+import type { CallOpts } from '../llm/claudeCli.js'
 import { CodexError, createCodexRunner, type CodexRunner } from '../llm/codexCli.js'
 import { log } from '../log.js'
 import {
   AiCallError, UNKNOWN_USAGE,
-  readLimitsSafely, type AccountReading, type DriverRegistry, type ProviderDriver, type ProviderKind, type ProviderSpec,
+  readLimitsSafely, type AccountReading, type ProviderDriver, type ProviderKind, type ProviderSpec,
 } from './driver.js'
 
 /**
- * The two temporary drivers (spec #120): each wraps one of the existing
- * one-shot runners, called with its own retry turned off, since the AI caller
- * owns the retry now. They emit no text, report unknown Usage and the
- * requested model as the one that served, list no models, and report Limit
- * windows as unavailable. The Claude runner's single re-ask after an unusable
- * reply stays inside it and counts as one attempt; it re-asks for a reply
- * with no JSON in it, since the reply schema is the AI caller's to check.
- * Both go when the real drivers land.
+ * The temporary Codex driver (spec #120): it wraps the one-shot runner,
+ * called with its own retry turned off, since the AI caller owns the retry
+ * now. It emits no text, reports unknown Usage and the requested model as the
+ * one that served, lists no models, and reports Limit windows as unavailable.
+ * It goes when the app-server driver lands. Claude runs through the Agent SDK
+ * (claudeDriver.ts).
  */
 
-/** The sign-in probes' models: each driver's own, never a Task's. */
-const CLAUDE_PROBE_MODEL = 'claude-opus-5-5'
+/** The sign-in probe's model: the driver's own, never a Task's. */
 const CODEX_PROBE_MODEL = 'gpt-6-luna'
 
 const AUTH_CACHE_TTL_MS = 12 * 60 * 60 * 1000
@@ -70,23 +67,7 @@ export interface TempAccountIo {
 
 export type ProbeResult = { ok: boolean; detail: string }
 
-/** One tiny real call: the only reliable signal that `claude` is logged in. */
-export function probeClaudeSignIn(runner: ClaudeRunner): () => Promise<ProbeResult> {
-  return async () => {
-    try {
-      await runner.complete('Reply with exactly {"ok":true}.', z.object({ ok: z.boolean() }), { model: CLAUDE_PROBE_MODEL, ...PROBE_OPTS })
-      return { ok: true, detail: 'logged in' }
-    } catch (e) {
-      if (e instanceof ClaudeError && e.kind === 'not_authed') return { ok: false, detail: 'claude CLI is not logged in. Run `claude` once in a terminal.' }
-      if (e instanceof ClaudeError && e.kind === 'rate_limit') return { ok: true, detail: 'logged in (rate limited right now)' }
-      const raw = e instanceof Error ? e.message : String(e)
-      log('warn', 'claude sign-in probe failed', { detail: raw })
-      return { ok: false, detail: summariseProbeFailure(raw) }
-    }
-  }
-}
-
-/** The codex twin of probeClaudeSignIn. */
+/** One tiny real call: the only reliable signal that `codex` is logged in. */
 export function probeCodexSignIn(runner: CodexRunner): () => Promise<ProbeResult> {
   return async () => {
     try {
@@ -126,29 +107,26 @@ export function cachedProbeAccount(
 
 const ANY_JSON = z.unknown()
 
-/** A runner with the shape both one-shot runners share. */
-type OneShotRunner = ClaudeRunner | CodexRunner
-
 /** One driver around one runner: one call of the runner is one attempt. */
-function wrapRunner(runner: OneShotRunner, readAccount: () => Promise<AccountReading>): ProviderDriver {
+function wrapRunner(runner: CodexRunner, readAccount: () => Promise<AccountReading>): ProviderDriver {
   return {
     async run(req) {
       const started = Date.now()
       const opts: CallOpts = { model: req.model, retryTransient: false, ...(req.timeoutMs === null ? {} : { timeoutMs: req.timeoutMs }) }
       try {
-        // The one-shot CLIs hold no reply to a schema: the runner finds the
+        // The one-shot CLI holds no reply to a schema: the runner finds the
         // JSON, and the AI caller checks it against the Task's schema.
         const reply = await runner.complete(req.prompt, ANY_JSON, opts)
         return { reply, model: req.model, usage: UNKNOWN_USAGE, durationMs: Date.now() - started }
       } catch (e) {
-        if (e instanceof ClaudeError || e instanceof CodexError) throw new AiCallError(e.kind, e.message)
+        if (e instanceof CodexError) throw new AiCallError(e.kind, e.message)
         throw e
       }
     },
     readAccount,
     listModels: async () => [],
     readLimits: () => readLimitsSafely(undefined),
-    // The runners' processes are one per call and die with it.
+    // The runner's processes are one per call and die with it.
     stop: async () => {},
   }
 }
@@ -156,25 +134,12 @@ function wrapRunner(runner: OneShotRunner, readAccount: () => Promise<AccountRea
 export interface TempDriverOpts {
   io: TempAccountIo
   /** The runner to wrap; absent, the one-shot runner at the spec's binary. */
-  runner?: OneShotRunner
-}
-
-export function createTempClaudeDriver(spec: ProviderSpec, opts: TempDriverOpts): ProviderDriver {
-  const runner = opts.runner ?? createClaudeRunner({ claudePath: spec.binaryPath })
-  return wrapRunner(runner, cachedProbeAccount('claude', spec.binaryPath, opts.io, probeClaudeSignIn(runner)))
+  runner?: CodexRunner
 }
 
 export function createTempCodexDriver(spec: ProviderSpec, opts: TempDriverOpts): ProviderDriver {
   const runner = opts.runner ?? createCodexRunner({ codexPath: spec.binaryPath })
   return wrapRunner(runner, cachedProbeAccount('codex', spec.binaryPath, opts.io, probeCodexSignIn(runner)))
-}
-
-/** The shipped registry: a temporary driver for each kind. */
-export function tempRegistry(io: TempAccountIo): DriverRegistry {
-  return {
-    claude: (spec) => createTempClaudeDriver(spec, { io }),
-    codex: (spec) => createTempCodexDriver(spec, { io }),
-  }
 }
 
 /* --------------------------------------------------------- real IO wiring */
