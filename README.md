@@ -110,7 +110,7 @@ On its first start the host creates one Provider for each CLI it finds installed
 
 Not run here: this step needs a person at a real Chrome window, and this check stayed away from every real Chrome profile.
 
-Expect: the extension card shows the id `oigkjociebfhgldfhijgdilhijkeamfb`, and the side panel shows `Host ready. Node v…, claude and codex found, both signed in.`
+Expect: the extension card shows the id `oigkjociebfhgldfhijgdilhijkeamfb`, and the side panel shows `Host ready. Node v…, <your Providers> signed in.`, naming each Provider the tool found. A Provider that is not working gets a note under that line; with none working, the banner says so and links to the Providers settings.
 
 ### Check it works
 

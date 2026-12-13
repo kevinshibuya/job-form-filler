@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { MailSection } from './MailSection'
 import { HAIRLINE, MUTED, NAV_GROUND, PAGE_GROUND } from './look'
+import { sectionOfHash } from './open'
 
 /** A 16px line icon, as the reference's nav items carry. */
 function MailIcon() {
@@ -13,7 +14,7 @@ function MailIcon() {
 }
 
 interface Section {
-  /** The section's anchor: `#mail` opens it. */
+  /** The section's anchor: `#mail` opens it, and so does `#mail/<anything>`. */
   id: string
   label: string
   icon: ReactNode
@@ -28,8 +29,11 @@ const SECTIONS: readonly Section[] = [
   { id: 'mail', label: 'Mail', icon: <MailIcon />, content: () => <MailSection /> },
 ]
 
+/** The section the address's anchor names before its slash (`#models/mapping`
+ *  is the Model assignments section), or the first section when the anchor
+ *  names none of them. */
 const sectionFromHash = (): Section =>
-  SECTIONS.find((s) => `#${s.id}` === location.hash) ?? SECTIONS[0]!
+  SECTIONS.find((s) => s.id === sectionOfHash(location.hash)) ?? SECTIONS[0]!
 
 /**
  * The extension's settings page, in a full tab. Its layout is transcribed in

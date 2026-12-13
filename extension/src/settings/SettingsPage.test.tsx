@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, afterEach } from 'vitest'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import { SettingsPage } from './SettingsPage'
 import { installFakeBrowser } from './testing/fakeBrowser'
@@ -34,5 +34,37 @@ describe('the settings page', () => {
     const mail = screen.getByRole('region', { name: 'Mail' })
     await waitFor(() => expect(within(mail).getAllByRole('switch').length).toBeGreaterThan(0))
     expect(within(mail).getByRole('heading', { name: 'Create your Google client' })).not.toBeNull()
+  })
+})
+
+/**
+ * Anchors (spec #120, ticket #128): the page shows the section named before
+ * the slash. An anchor whose section has not arrived yet shows the first
+ * section, as an unknown anchor does.
+ */
+describe('the settings page at an anchor', () => {
+  afterEach(() => { history.replaceState(null, '', '#') })
+
+  const current = (): string | null =>
+    within(screen.getByRole('navigation', { name: 'Breadcrumb' })).getByText((_, el) => el?.getAttribute('aria-current') === 'page').textContent
+
+  it('at #mail shows the Mail section', () => {
+    history.replaceState(null, '', '#mail')
+    render(<SettingsPage />)
+    expect(current()).toBe('Mail')
+    expect(screen.getByRole('region', { name: 'Mail' })).not.toBeNull()
+  })
+
+  it('at #mail/<anything> shows the section named before the slash', () => {
+    history.replaceState(null, '', '#mail/account')
+    render(<SettingsPage />)
+    expect(current()).toBe('Mail')
+  })
+
+  it.each(['#providers', '#models', '#models/mapping', '#usage', '#nowhere'])('at %s, whose section is not here yet, shows the first section', (hash) => {
+    history.replaceState(null, '', hash)
+    render(<SettingsPage />)
+    expect(current()).toBe('Mail')
+    expect(screen.getByRole('region', { name: 'Mail' })).not.toBeNull()
   })
 })

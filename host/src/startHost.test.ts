@@ -161,7 +161,10 @@ describe('startHost', () => {
     const check = await host.send(selfCheckReq)
     expect(check).toMatchObject({
       ok: true,
-      result: { claude: { ok: true, detail: 'found' }, auth: { ok: true, detail: 'claude in' }, codex: { ok: true }, codexAuth: { ok: true, detail: 'codex in' } },
+      result: { providers: [
+        { kind: 'claude', name: 'Claude Code', installed: true, signedIn: true, detail: 'claude in' },
+        { kind: 'codex', name: 'Codex', installed: true, signedIn: true, detail: 'codex in' },
+      ] },
     })
   })
 
