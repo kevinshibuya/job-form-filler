@@ -1,5 +1,5 @@
 import { z } from 'zod/v3'
-import { HOST_ERROR_KINDS, type AiFailure, type FailedProvider, type HostErrorKind, type ModelInfo, type ProviderKind, type Task } from '@jff/shared'
+import { HOST_ERROR_KINDS, LimitWindowSchema, type AiFailure, type FailedProvider, type HostErrorKind, type ModelInfo, type LimitWindows, type ProviderKind, type Task } from '@jff/shared'
 import type { JsonSchema } from './replySchemas.js'
 
 /**
@@ -9,7 +9,7 @@ import type { JsonSchema } from './replySchemas.js'
  * windows, and stop.
  */
 
-export { PROVIDER_KINDS, type ModelInfo, type ProviderKind } from '@jff/shared'
+export { LimitWindowSchema, PROVIDER_KINDS, type LimitWindow, type LimitWindows, type ModelInfo, type ProviderKind } from '@jff/shared'
 
 /** What a driver is built from. An empty config home means the CLI's own default. */
 export interface ProviderSpec {
@@ -57,20 +57,6 @@ export interface AccountReading {
   accountType: string | null
   plan: string | null
 }
-
-export const LimitWindowSchema = z.object({
-  kind: z.enum(['session', 'weekly', 'weeklyModel']),
-  /** Set for a weekly window of one named model. */
-  model: z.string().nullable(),
-  /** 0 to 1. */
-  usedShare: z.number().min(0).max(1),
-  resetsAt: z.string(),
-})
-export type LimitWindow = z.infer<typeof LimitWindowSchema>
-
-export type LimitWindows =
-  | { available: true; windows: LimitWindow[] }
-  | { available: false; reason: string }
 
 export interface ProviderDriver {
   /** One attempt. Never retries. A failure throws an AiCallError. */

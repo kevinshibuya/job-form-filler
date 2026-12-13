@@ -15,6 +15,7 @@ import {
 } from './db/repos.js'
 import { endSession, recordSession } from './db/sessionRecords.js'
 import { readSessionUsage } from './db/aiCalls.js'
+import { readAllLimits } from './limits.js'
 import { addProvider, editProvider, getProvider, listProviders, removeProvider } from './db/providers.js'
 import { resetAssignment, setAssignment } from './db/modelAssignments.js'
 import { withCallContext, type AiCaller } from './ai/aiCaller.js'
@@ -71,6 +72,9 @@ export interface HandlerDeps {
   /** The live driver of each Provider, which the model list is read through.
    *  A host built without it refuses `providers.models`. */
   pool?: ProviderPool
+  /** The bound on each Provider's Limit windows reading. Absent:
+   *  LIMITS_READING_TIMEOUT_MS. */
+  limitsTimeoutMs?: number
 }
 
 /** No request whose method starts with this is ever replayed from the request
@@ -412,6 +416,12 @@ async function compute(deps: HandlerDeps, req: HostRequest): Promise<HostRespons
       // A Session's Usage (ticket #133): its tokens per model and its AI calls.
       case 'usage.session':
         return ok(req.requestId, readSessionUsage(db, req.params.id))
+
+      // Every Provider's Limit windows (ticket #134). A Provider whose
+      // reading fails or times out is reported unavailable; the rest answer.
+      case 'limits.list':
+        if (deps.pool === undefined) return fail(req.requestId, 'process', 'this Native host has no Provider drivers')
+        return ok(req.requestId, await readAllLimits(db, deps.pool, deps.limitsTimeoutMs))
 
       // Providers (ticket #127). A change reaches every Native host process
       // at its next AI call: each compares its drivers with the rows then.

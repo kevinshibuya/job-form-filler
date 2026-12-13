@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { createNativeHostPort, createRetryingHostPort, createHostPort, ERROR_COPY, hostErrorText } from './port'
+import { createNativeHostPort, createRetryingHostPort, createHostPort, ERROR_COPY, hostErrorText, watchAiCalls } from './port'
 
 /** Minimal chrome.runtime.Port double. */
 function fakePort() {
@@ -168,6 +168,63 @@ describe('createHostPort', () => {
       .toEqual({ ok: true, result: { epoch: 0, resolutions: [], pending: [] } })
     await expect(port.request('resolve.mapping', {})).resolves
       .toEqual({ ok: true, result: { epoch: 0, resolutions: [], llmError: null } })
+  })
+})
+
+describe('watchAiCalls', () => {
+  /** The native port wrapped as the Side panel wraps it, with a count of the
+   *  times it said an AI call happened. */
+  function watched() {
+    const p = fakePort()
+    const port = watchAiCalls(createNativeHostPort(() => p as unknown as chrome.runtime.Port))
+    let told = 0
+    port.onAiCall(() => { told++ })
+    /** Sends one request and answers it with `answer`. */
+    const answer = async (method: 'generate' | 'resolve.mapping' | 'profile.get', reply: Record<string, unknown>) => {
+      const pending = port.request(method, {})
+      const sent = p.sent[p.sent.length - 1] as { requestId: string }
+      p.emit({ requestId: sent.requestId, ...reply })
+      return pending
+    }
+    return { answer, told: () => told, port, p }
+  }
+
+  it('tells its listeners once after a response that reports AI calls, and still resolves the response', async () => {
+    const w = watched()
+    await expect(w.answer('generate', { ok: true, result: { draft: 'x' }, aiCalls: 2 })).resolves.toMatchObject({ ok: true, result: { draft: 'x' } })
+    expect(w.told()).toBe(1)
+  })
+
+  it('tells nobody after a response that reports no AI call, or says nothing of them', async () => {
+    const w = watched()
+    await w.answer('generate', { ok: true, result: { draft: 'x' }, aiCalls: 0 })
+    await w.answer('profile.get', { ok: true, result: {} })
+    expect(w.told()).toBe(0)
+  })
+
+  it('tells its listeners after a failure that names a Provider, even with no AI call counted', async () => {
+    const w = watched()
+    await w.answer('resolve.mapping', {
+      ok: false, error: { kind: 'rate_limit', message: 'limit', task: 'mapping', provider: { id: 2, name: 'Codex' } },
+    })
+    expect(w.told()).toBe(1)
+  })
+
+  it('tells nobody after a failure that names no Provider', async () => {
+    const w = watched()
+    await w.answer('profile.get', { ok: false, error: { kind: 'db', message: 'locked' } })
+    await w.answer('resolve.mapping', { ok: false, error: { kind: 'process', message: 'x', task: 'mapping', provider: null } })
+    expect(w.told()).toBe(0)
+  })
+
+  it('stops telling a listener that unsubscribed', async () => {
+    const w = watched()
+    let other = 0
+    const stop = w.port.onAiCall(() => { other++ })
+    await w.answer('generate', { ok: true, result: {}, aiCalls: 1 })
+    stop()
+    await w.answer('generate', { ok: true, result: {}, aiCalls: 1 })
+    expect([w.told(), other]).toEqual([2, 1])
   })
 })
 

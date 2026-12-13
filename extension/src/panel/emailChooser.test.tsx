@@ -25,8 +25,10 @@ const JOB_TEXT = 'Placeholder text where the Job posting described the role. '.r
 const EMPTY = '⚠ Scanned 1 frames, found no form fields. Open the application form, then Scan again.'
 /** What the panel asks the Native host before any Scan, and the applied check every Scan makes first. */
 const BEFORE_SCAN = new Set(['selfCheck', 'profile.get', 'answerBank.get', 'aboutMe.get', 'applied.check'])
-/** The Session's record (spec #120) asks the Native host for no work on the page. */
-const BOOKKEEPING = new Set(['session.record'])
+/** The Session's record (spec #120), and the Usage strip's reads of the
+ *  Session's Usage and the Limit windows (ticket #134), ask the Native host
+ *  for no work on the page. */
+const BOOKKEEPING = new Set(['session.record', 'usage.session', 'limits.list'])
 
 function onCareersTab(): void {
   const tab = { id: 7, url: 'https://careers.example.com/vacatures/1', title: 'Apply by email at Acme' }

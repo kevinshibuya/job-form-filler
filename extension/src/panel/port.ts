@@ -7,10 +7,18 @@ declare const __JFF_TEST_SEAM__: boolean
 export const HOST_NAME = 'com.kevin.jobformfiller'
 
 /** A failed request's error keeps the Task and the Provider of a failed AI
- *  call, as the Native host sent them (ticket #129). */
+ *  call, as the Native host sent them (ticket #129). `aiCalls` is how many AI
+ *  calls the request made, on a request that can make one (ticket #133). */
 export type PortResult<T> =
-  | { ok: true; result: T }
-  | { ok: false; error: HostError }
+  | { ok: true; result: T; aiCalls?: number }
+  | { ok: false; error: HostError; aiCalls?: number }
+
+/** A response as the port hands it on: its result or error, and its count of
+ *  AI calls when the Native host sent one. */
+function resultOf<T>(res: HostResponse): PortResult<T> {
+  const counted = res.aiCalls === undefined ? {} : { aiCalls: res.aiCalls }
+  return res.ok ? { ok: true, result: res.result as T, ...counted } : { ok: false, error: res.error, ...counted }
+}
 
 export interface HostPort {
   /** `requestId` is normally generated; the retrying wrapper passes the SAME id on its replay. */
@@ -55,7 +63,7 @@ export function createNativeHostPort(connect: () => chrome.runtime.Port = () => 
     const resolve = pending.get(res?.requestId)
     if (resolve === undefined) return // a response we never asked for; ignore it
     pending.delete(res.requestId)
-    resolve(res.ok ? { ok: true, result: res.result } : { ok: false, error: res.error })
+    resolve(resultOf(res))
   })
 
   port.onDisconnect.addListener(() => {
@@ -129,6 +137,38 @@ export function createRetryingHostPort(makePort: () => HostPort = () => createNa
   }
 }
 
+/** A port that says when a request's response reports an AI call. */
+export interface WatchedPort extends HostPort {
+  /** Calls `cb` after each response that reports at least one AI call, or a
+   *  failure that names a Provider. Returns the unsubscribe. */
+  onAiCall(cb: () => void): () => void
+}
+
+/**
+ * The one place the Side panel learns that an AI call happened (ticket #134):
+ * every request goes through this port, so whatever asks for Usage and Limit
+ * windows after one listens here, and not at each place a request is sent.
+ * A response that reports AI calls, or a failure that names the Provider it
+ * failed on, tells the listeners once; anything else tells nobody.
+ */
+export function watchAiCalls(inner: HostPort): WatchedPort {
+  const listeners = new Set<() => void>()
+  return {
+    async request<T>(method: HostRequest['method'], params: unknown, requestId?: string): Promise<PortResult<T>> {
+      const r = await inner.request<T>(method, params, requestId)
+      if ((r.aiCalls ?? 0) > 0 || (!r.ok && r.error.provider != null)) for (const cb of [...listeners]) cb()
+      return r
+    },
+    onAiCall(cb) {
+      const own = (): void => cb()
+      listeners.add(own)
+      return () => { listeners.delete(own) }
+    },
+    onDisconnect(cb) { inner.onDisconnect(cb) },
+    disconnect() { inner.disconnect() },
+  }
+}
+
 declare global {
   interface Window {
     /** Injected by the Playwright full-loop smoke to bridge to a REAL host child process. */
@@ -182,8 +222,7 @@ export function createFakeHostPort(): HostPort {
   return {
     async request<T>(method: HostRequest['method'], params: unknown, requestId: string = crypto.randomUUID()): Promise<PortResult<T>> {
       if (typeof window.__jffHostBridge === 'function') {
-        const res = await window.__jffHostBridge({ requestId, method, params })
-        return res.ok ? { ok: true, result: res.result as T } : { ok: false, error: res.error }
+        return resultOf<T>(await window.__jffHostBridge({ requestId, method, params }))
       }
       const canned: Record<string, unknown> = {
         selfCheck: FAKE_SELF_CHECK,
@@ -236,6 +275,10 @@ export function createFakeHostPort(): HostPort {
         'providers.models': { models: FAKE_MODELS[(params as { id?: number } | null)?.id === 2 ? 'codex' : 'claude'] },
         // The Mail account: the canned host has none, so the settings page shows the wizard.
         'mail.status': { state: 'none' },
+        // Usage (ticket #134): the canned Session has made no AI call, and
+        // the canned host reads no Limit windows.
+        'usage.session': { models: [], aiCalls: 0 },
+        'limits.list': { providers: [] },
         // A Capture: the canned host writes nothing and says so.
         'capture.save': { path: '(fake host: nothing saved)' },
       }
