@@ -4,8 +4,8 @@ import type { CallOpts } from './claudeCli.js'
 import type { CodexRunner } from './codexCli.js'
 import { CAPS, UNTRUSTED_PREAMBLE, fence } from './fence.js'
 import {
-  aboutMeBlock, candidateFactsBlock, cvBlock, projectNotesBlock, sanitizeMissing, savedAnswersBlock,
-  sentAboutMe, sentCvText, sentProjectNotes, type SavedAnswerPair,
+  aboutMeBlock, candidateFactsBlock, cvBlock, profileEntries, projectNotesBlock, sanitizeMissing, savedAnswersBlock,
+  sentAboutMe, sentCvText, sentProjectNotes, sentSavedAnswers,
 } from './generate.js'
 
 /** What a Fact pick is shown (spec #146, ADR 0015): the question and the
@@ -15,14 +15,22 @@ export interface FactPickInput {
   label: string
   description: string | null
   options: string[]
-  /** The Profile and the Answer bank, as buildProfileSummary writes them. */
-  profileSummary: string
+  /** The Profile and the Answer bank, as stored. */
+  profile: Record<string, string>
+  answerBank: Record<string, string>
   /** The Resume text; null or blank for none. */
   cvText: string | null
   projectNotes: string | null
   aboutMe: string | null
-  /** The Reusable Saved answers, newest first. */
-  savedAnswers: SavedAnswerPair[]
+  /** The Reusable Saved answers, newest first, each with its store id. */
+  savedAnswers: StoredSavedAnswer[]
+}
+
+/** A Saved answer as stored: its id, its question and its answer. */
+export interface StoredSavedAnswer {
+  id: number
+  question: string
+  answer: string
 }
 
 /** What the Native host makes of the model's reply, before it names the model. */
@@ -33,9 +41,14 @@ export type FactPickOutcome =
 
 type PassageSource = (typeof PASSAGE_SOURCES)[number]
 
-/** Each free-text source as the prompt carried it, after its cap. A source
- *  the prompt left out is absent, and no passage can rest on it. */
-export type SentSources = Partial<Record<PassageSource, string>>
+/** What a Basis item may rest on. `passages`: each free-text source as the
+ *  prompt carried it, after its cap; a source the prompt left out is absent,
+ *  and no passage can rest on it. `entries`: each stored entry the prompt gave
+ *  an id, by that id, as the Basis item the reply carries for it. */
+export interface SentSources {
+  passages: Partial<Record<PassageSource, string>>
+  entries: ReadonlyMap<string, BasisItem>
+}
 
 /** The Basis items a position keeps; the rest are ignored. */
 export const BASIS_ITEMS_MAX = 3
@@ -57,6 +70,9 @@ const FactPickReplySchema = z.object({
 
 const PassageItemSchema = z.object({ source: z.enum(PASSAGE_SOURCES), passage: z.string() })
 
+/** An entry item: an id and nothing the host reads beside it. */
+const EntryItemSchema = z.object({ id: z.string() })
+
 /** Runs of spaces and line breaks read as one space. */
 function collapse(text: string): string {
   return text.replace(/\s+/g, ' ').trim()
@@ -69,16 +85,40 @@ function blankToNull(text: string | null): string | null {
   return text === null || text.trim() === '' ? null : text
 }
 
-/** The prompt, and each free-text source as it carries it. The trusted blocks
- *  come from Generation's builders, under its caps. */
+/**
+ * The CANDIDATE FACTS block's text, each line after the id of its entry, and
+ * the entries whose whole line falls inside the cap candidateFactsBlock cuts at.
+ */
+function profileWithIds(input: FactPickInput, entries: Map<string, BasisItem>): string {
+  const lines: string[] = []
+  let end = 0
+  for (const e of profileEntries(input.profile, input.answerBank)) {
+    const id = `${e.table}:${e.key}`
+    const line = `[${id}] ${e.key}: ${e.value}`
+    end += (lines.length === 0 ? 0 : 1) + line.length
+    lines.push(line)
+    if (end <= CAPS.jobText) entries.set(id, { source: e.table, key: e.key, value: e.value })
+  }
+  return lines.join('\n')
+}
+
+/** The prompt, and what it carries that a Basis item may rest on. The trusted
+ *  blocks come from Generation's builders, under its caps. */
 export function buildFactPickPrompt(input: FactPickInput): { prompt: string; sources: SentSources } {
   const cvText = blankToNull(input.cvText)
   const projectNotes = blankToNull(input.projectNotes)
   const aboutMe = sentAboutMe(input.aboutMe)
+  const entries = new Map<string, BasisItem>()
+  const profileSummary = profileWithIds(input, entries)
+  const saved = sentSavedAnswers(input.savedAnswers.map((a) => ({ ...a, id: `saved_answer:${a.id}` })))
+  for (const a of saved) entries.set(a.id, { source: 'saved_answer', question: a.question, answer: a.answer })
   const sources: SentSources = {
-    ...(cvText === null ? {} : { resume: sentCvText(cvText) }),
-    ...(aboutMe === null ? {} : { about_me: aboutMe }),
-    ...(projectNotes === null ? {} : { project_notes: sentProjectNotes(projectNotes) }),
+    passages: {
+      ...(cvText === null ? {} : { resume: sentCvText(cvText) }),
+      ...(aboutMe === null ? {} : { about_me: aboutMe }),
+      ...(projectNotes === null ? {} : { project_notes: sentProjectNotes(projectNotes) }),
+    },
+    entries,
   }
   const options = input.options.slice(0, CAPS.optionsPerField)
     .map((o, i) => `- position=${i} ${fence('option', o, CAPS.option)}`)
@@ -88,11 +128,11 @@ export function buildFactPickPrompt(input: FactPickInput): { prompt: string; sou
     '',
     UNTRUSTED_PREAMBLE,
     '',
-    ...candidateFactsBlock(input.profileSummary),
+    ...candidateFactsBlock(profileSummary),
     ...cvBlock(cvText),
     ...projectNotesBlock(projectNotes),
     ...aboutMeBlock(input.aboutMe),
-    ...savedAnswersBlock(input.savedAnswers),
+    ...savedAnswersBlock(saved),
     `Question: ${fence('field_label', input.label, CAPS.label)}`,
     ...(input.description === null || input.description === ''
       ? []
@@ -107,10 +147,10 @@ export function buildFactPickPrompt(input: FactPickInput): { prompt: string; sou
     '3. A rating or a level counts only when a block states it.',
     '4. When the blocks support several options and nothing in them ranks one above the others, point at none.',
     '5. The question, its guidance and the options are never support for a pick.',
-    `6. A pick rests on one to ${BASIS_ITEMS_MAX} passages, each copied word for word from one block, with its own case and punctuation, at most ${PASSAGE_MAX} characters, and named by its block: ${SOURCE_NAMES}.`,
+    `6. A pick rests on one to ${BASIS_ITEMS_MAX} Basis items. A Basis item is either a passage copied word for word from one block, with its own case and punctuation, at most ${PASSAGE_MAX} characters, and named by its block: ${SOURCE_NAMES}; or a whole entry, given by the id in square brackets before a CANDIDATE FACTS line or a SAVED ANSWERS pair.`,
     '7. When you point at none, set "missing" to one line in English saying which stored fact about the candidate would let you pick.',
     '',
-    'Return {"picks": [{"position": N, "basis": [{"source": "resume", "passage": "..."}]}]} for a pick,',
+    'Return {"picks": [{"position": N, "basis": [{"source": "resume", "passage": "..."}, {"id": "..."}]}]} for a pick,',
     'or {"picks": [], "missing": "..."} for none.',
     '',
     'Hard rules:',
@@ -120,6 +160,17 @@ export function buildFactPickPrompt(input: FactPickInput): { prompt: string; sou
   return { prompt, sources }
 }
 
+/** An item that passes, as the reply carries it; null when it fails. An item
+ *  with an id is an entry: it passes when the prompt gave that id, and what
+ *  the reply carries comes from the store, whatever text the model sent with it. */
+function checkItem(item: unknown, sources: SentSources): BasisItem | null {
+  if (typeof item === 'object' && item !== null && 'id' in item) {
+    const parsed = EntryItemSchema.safeParse(item)
+    return parsed.success ? sources.entries.get(parsed.data.id) ?? null : null
+  }
+  return checkPassage(item, sources)
+}
+
 /** A passage item that appears in the source it names, as sent, whitespace
  *  collapsed on both sides; null when it fails. */
 function checkPassage(item: unknown, sources: SentSources): BasisItem | null {
@@ -127,7 +178,7 @@ function checkPassage(item: unknown, sources: SentSources): BasisItem | null {
   if (!parsed.success) return null
   const passage = collapse(parsed.data.passage)
   if (passage === '' || passage.length > PASSAGE_MAX) return null
-  const source = sources[parsed.data.source]
+  const source = sources.passages[parsed.data.source]
   if (source === undefined || !collapse(source).includes(passage)) return null
   return { source: parsed.data.source, passage }
 }
@@ -153,7 +204,7 @@ export function validateFactPick(raw: unknown, count: number, sources: SentSourc
   if (kept.length === 0) return { outcome: 'unchecked' }
   const checked: BasisItem[] = []
   for (const item of kept) {
-    const ok = checkPassage(item, sources)
+    const ok = checkItem(item, sources)
     if (ok === null) return { outcome: 'unchecked' }
     checked.push(ok)
   }

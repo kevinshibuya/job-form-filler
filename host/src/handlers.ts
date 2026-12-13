@@ -276,12 +276,14 @@ async function compute(deps: HandlerDeps, req: HostRequest): Promise<HostRespons
           label,
           description: description ?? null,
           options,
-          profileSummary: buildProfileSummary(getProfile(db), getAnswerBank(db)),
+          profile: getProfile(db),
+          answerBank: getAnswerBank(db),
           cvText: cvText ?? null,
           projectNotes: readProjectNotes(deps.config.projectsPaths),
           aboutMe: getAboutMe(db),
           // generate.ts leaves out an accommodation question and holds the block to its cap.
-          savedAnswers: listReusableAnswersNewestFirst(db).map((r) => ({ question: r.questionRaw, answer: r.answer })),
+          // Each pair keeps its store id, so a pick may rest on it whole (#148).
+          savedAnswers: listReusableAnswersNewestFirst(db).map((r) => ({ id: r.id, question: r.questionRaw, answer: r.answer })),
         }, { model, timeoutMs: 240_000 })
         return ok(req.requestId, { ...out, model })
       }
