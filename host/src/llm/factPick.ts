@@ -15,6 +15,8 @@ export interface FactPickInput {
   label: string
   description: string | null
   options: string[]
+  /** A checkbox group: the model returns every Option the sources support. */
+  multiple: boolean
   /** The Profile and the Answer bank, as stored. */
   profile: Record<string, string>
   answerBank: Record<string, string>
@@ -141,16 +143,22 @@ export function buildFactPickPrompt(input: FactPickInput): { prompt: string; sou
     'Options the form offers:',
     options,
     '',
-    'Point at the ONE option the trusted blocks above support. Rules:',
+    input.multiple
+      ? 'The form takes a set of options. Point at EVERY option the trusted blocks above support, and say nothing about the others. Rules:'
+      : 'Point at the ONE option the trusted blocks above support. Rules:',
     '1. Silence supports nothing. A block that does not mention something is no ground for "No", or for any other option.',
     '2. Derive no number a block does not state: never add up dates or count years. A number a block states supports the option whose range holds it.',
     '3. A rating or a level counts only when a block states it.',
-    '4. When the blocks support several options and nothing in them ranks one above the others, point at none.',
+    input.multiple
+      ? '4. Return each supported option once, each with its own Basis. An option you leave out claims nothing.'
+      : '4. When the blocks support several options and nothing in them ranks one above the others, point at none.',
     '5. The question, its guidance and the options are never support for a pick.',
     `6. A pick rests on one to ${BASIS_ITEMS_MAX} Basis items. A Basis item is either a passage copied word for word from one block, with its own case and punctuation, at most ${PASSAGE_MAX} characters, and named by its block: ${SOURCE_NAMES}; or a whole entry, given by the id in square brackets before a CANDIDATE FACTS line or a SAVED ANSWERS pair.`,
     '7. When you point at none, set "missing" to one line in English saying which stored fact about the candidate would let you pick.',
     '',
-    'Return {"picks": [{"position": N, "basis": [{"source": "resume", "passage": "..."}, {"id": "..."}]}]} for a pick,',
+    input.multiple
+      ? 'Return {"picks": [{"position": N, "basis": [{"source": "resume", "passage": "..."}, {"id": "..."}]}, ...]} with one entry per supported option,'
+      : 'Return {"picks": [{"position": N, "basis": [{"source": "resume", "passage": "..."}, {"id": "..."}]}]} for a pick,',
     'or {"picks": [], "missing": "..."} for none.',
     '',
     'Hard rules:',
@@ -184,12 +192,16 @@ function checkPassage(item: unknown, sources: SentSources): BasisItem | null {
 }
 
 /**
- * The host owns every rule. A reply that fails its shape, a position outside
- * the `count` Options sent and more than one position are none. A position
- * with no Basis item, or with an item that fails the check, is unchecked. The
- * gap line is kept only when the model pointed at nothing.
+ * The host owns every rule. A reply that fails its shape and a position
+ * outside the `count` Options sent are none, and so is more than one position
+ * on a single-choice Control. On a checkbox group (`multiple`) a repeated
+ * position counts once, its first time. A position with no Basis item, or with
+ * an item that fails the check, is dropped: on a single-choice Control that
+ * leaves no pick, on a checkbox group the other positions stay. When the model
+ * picked and no position is left, the outcome is unchecked. The gap line is
+ * kept only when the model pointed at nothing.
  */
-export function validateFactPick(raw: unknown, count: number, sources: SentSources): FactPickOutcome {
+export function validateFactPick(raw: unknown, count: number, sources: SentSources, multiple = false): FactPickOutcome {
   const parsed = FactPickReplySchema.safeParse(raw)
   if (!parsed.success) return { outcome: 'none' }
   const { picks, missing } = parsed.data
@@ -197,18 +209,31 @@ export function validateFactPick(raw: unknown, count: number, sources: SentSourc
     const gap = sanitizeMissing(missing)
     return gap === null ? { outcome: 'none' } : { outcome: 'none', missing: gap }
   }
-  if (picks.length > 1) return { outcome: 'none' }
-  const { position, basis = [] } = picks[0]!
-  if (position < 0 || position >= count) return { outcome: 'none' }
-  const kept = basis.slice(0, BASIS_ITEMS_MAX)
-  if (kept.length === 0) return { outcome: 'unchecked' }
+  if (!multiple && picks.length > 1) return { outcome: 'none' }
+  if (picks.some((p) => p.position < 0 || p.position >= count)) return { outcome: 'none' }
+  const seen = new Set<number>()
+  const kept: { position: number; basis: BasisItem[] }[] = []
+  for (const { position, basis = [] } of picks) {
+    if (seen.has(position)) continue
+    seen.add(position)
+    const checked = checkBasis(basis, sources)
+    if (checked !== null) kept.push({ position, basis: checked })
+  }
+  return kept.length === 0 ? { outcome: 'unchecked' } : { outcome: 'picked', picks: kept }
+}
+
+/** A position's Basis as the reply carries it: its first BASIS_ITEMS_MAX
+ *  items, each passing; null when there is none or one fails. */
+function checkBasis(basis: unknown[], sources: SentSources): BasisItem[] | null {
+  const items = basis.slice(0, BASIS_ITEMS_MAX)
+  if (items.length === 0) return null
   const checked: BasisItem[] = []
-  for (const item of kept) {
+  for (const item of items) {
     const ok = checkItem(item, sources)
-    if (ok === null) return { outcome: 'unchecked' }
+    if (ok === null) return null
     checked.push(ok)
   }
-  return { outcome: 'picked', picks: [{ position, basis: checked }] }
+  return checked
 }
 
 export async function runFactPick(runner: CodexRunner, input: FactPickInput, opts: CallOpts): Promise<FactPickOutcome> {
@@ -217,5 +242,5 @@ export async function runFactPick(runner: CodexRunner, input: FactPickInput, opt
   const { prompt, sources } = buildFactPickPrompt(input)
   // Parsed as `unknown`: validateFactPick owns every rule.
   const raw = await runner.complete(prompt, z.unknown(), opts)
-  return validateFactPick(raw, count, sources)
+  return validateFactPick(raw, count, sources, input.multiple)
 }

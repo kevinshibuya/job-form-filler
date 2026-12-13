@@ -2,7 +2,7 @@ import type { BasisItem, EnumField, FieldKey, ResolutionTier, ValueType } from '
 import { ACCOMMODATION_REASON, VALUE_TYPE_OF, asksAboutAccommodation, norm, storedValue, yesNoOf } from '@jff/shared'
 import { CheckboxGroupEditor, ConsentTick } from './CheckboxGroupRow'
 import { offersGeneration } from './generationOffer'
-import { FACT_PICK, FACT_PICK_FAILED, FACT_PICK_NO_OPTIONS, FACT_PICK_NONE, FACT_PICK_TOO_MANY, FACT_PICK_UNCHECKED, basisShown, offersFactPick } from './factPick'
+import { FACT_PICK, FACT_PICK_FAILED, FACT_PICK_NO_OPTIONS, FACT_PICK_NONE, FACT_PICK_TOO_MANY, FACT_PICK_UNCHECKED, basisShown, groupBasisShown, offersFactPick } from './factPick'
 import { factLabel } from './factLabels'
 import { SOURCE_BADGE, type Row } from './group'
 import { scoreResumeField } from './resumeTarget'
@@ -77,6 +77,9 @@ const ENTERED_IN_EDITOR: ReadonlySet<ValueType> = new Set(['amount', 'per_langua
 function answersPerCountry(key: FieldKey, value: string): boolean {
   return key === 'workAuth' || key === 'sponsorshipNeeded' || (VALUE_TYPE_OF[key] === 'place' && yesNoOf(value) !== null)
 }
+
+/** Under a checkbox group's proposed Fact pick (ticket #154, ADR 0015): an Option left unticked claims nothing. */
+export const FACT_PICK_SET_NOTE = 'Only the options your stored facts support are ticked. Check the rest.'
 
 /** A Fill that found no matching Option on a row whose Options are known: the picker is right below. */
 export const NO_MATCH_PICK_HINT = 'None of the page\'s options matches this value. Pick one.'
@@ -259,12 +262,17 @@ export function FieldRow(p: FieldRowProps) {
   // decided; a standing note about the answer stays on a decided row.
   const decided = shownTier === 'auto'
   // A Fact pick's Basis shows while the row's Value is the Option the AI
-  // picked, and its proposed line with it (spec #146).
-  const basis = basisShown(resolution, value, (a, b) => norm(a) === norm(b))
+  // picked, and its proposed line with it (spec #146). On a checkbox group
+  // each ticked Option the AI picked shows its own, under its tick box (#154).
+  const same = (a: string, b: string): boolean => norm(a) === norm(b)
+  const isGroup = field.kind === 'checkboxgroup'
+  const basis = isGroup ? [] : basisShown(resolution, value, same)
+  const groupBasis = isGroup ? groupBasisShown(resolution, value, field.options, same) : []
+  const setNote = isGroup && resolution.reason === FACT_PICK && resolution.tier === 'proposed'
   // A Fact pick that named a gap says it in the Draft's missing line instead of its own.
   const factGap = resolution.reason === FACT_PICK_NONE ? resolution.missing : undefined
   const hint = decided && !STANDING_NOTES.has(resolution.reason) ? undefined
-    : resolution.reason === FACT_PICK && basis.length === 0 ? undefined
+    : resolution.reason === FACT_PICK && basis.length === 0 && groupBasis.length === 0 ? undefined
     : factGap !== undefined ? undefined
     : resolution.reason === 'no-matching-option' && field.options.length > 0
     ? NO_MATCH_PICK_HINT
@@ -330,6 +338,14 @@ export function FieldRow(p: FieldRowProps) {
         <CheckboxGroupEditor
           options={field.options} value={value} labelledBy={`l-${ref}`}
           onChange={(v) => onEdit(ref, v)}
+          under={(option) => {
+            const items = groupBasis.find((b) => b.option === option)?.items ?? []
+            return items.length === 0 ? null : (
+              <ul data-jff-basis="1" data-jff-basis-option={option} className={`ml-5 space-y-0.5 text-[12px] ${MUTED}`}>
+                {items.map((item, i) => <li key={i} className="line-clamp-3">{basisLine(item)}</li>)}
+              </ul>
+            )
+          }}
         />
       )}
 
@@ -430,6 +446,7 @@ export function FieldRow(p: FieldRowProps) {
 
       {hint !== undefined && <p className={`mt-1 text-[12px] ${MUTED}`} data-jff-hint="1">{hint}</p>}
       {accommodationNote && <p className={`mt-1 text-[12px] ${MUTED}`} data-jff-hint="1">{ACCOMMODATION_HINT}</p>}
+      {setNote && <p className={`mt-1 text-[12px] ${MUTED}`} data-jff-set-note="1">{FACT_PICK_SET_NOTE}</p>}
       {basis.length > 0 && (
         <ul data-jff-basis="1" className={`mt-1 space-y-0.5 text-[12px] ${MUTED}`}>
           {basis.map((item, i) => <li key={i} className="line-clamp-3">{basisLine(item)}</li>)}

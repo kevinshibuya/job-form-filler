@@ -102,8 +102,9 @@ const hintIn = (label: string) => rowOf(label)?.querySelector('[data-jff-hint]')
 
 /** Every text question but the accommodation one, in page order. */
 const DRAFTABLE = [WHY, PROJECT, VERSIONS, ONSITE]
-/** The choice rows that offer "Pick with AI", which "Generate all remaining" counts too (ticket #152). */
-const FACT_PICKABLE = [TEAM, STYLE, SQL]
+/** The choice rows that offer "Pick with AI", which "Generate all remaining" counts too (ticket #152),
+ *  a checkbox group among them (ticket #154). */
+const FACT_PICKABLE = [TEAM, STYLE, SQL, LANGS]
 const COUNTED = DRAFTABLE.length + FACT_PICKABLE.length
 
 describe('Generation is offered on every unanswered text question', () => {

@@ -264,7 +264,6 @@ async function compute(deps: HandlerDeps, req: HostRequest): Promise<HostRespons
       // against what it sent. A request it refuses reaches no model.
       case 'fact.pick': {
         const { label, description, options, multiple, cvText } = req.params
-        if (multiple) return fail(req.requestId, 'bad_request', 'a Fact pick on a checkbox group is not answered yet')
         if (options.length === 0 || options.length > FACT_PICK_MAX_OPTIONS) {
           return fail(req.requestId, 'bad_request', `a Fact pick takes 1 to ${FACT_PICK_MAX_OPTIONS} Options; this one has ${options.length}`)
         }
@@ -276,6 +275,7 @@ async function compute(deps: HandlerDeps, req: HostRequest): Promise<HostRespons
           label,
           description: description ?? null,
           options,
+          multiple,
           profile: getProfile(db),
           answerBank: getAnswerBank(db),
           cvText: cvText ?? null,

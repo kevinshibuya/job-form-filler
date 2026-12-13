@@ -331,7 +331,6 @@ describe('fact.pick refuses with no AI call', () => {
     ['no Options', { options: [] }],
     ['a question about accommodation needs', { label: 'Do you need any accommodations to take part in the interview?' }],
     ['a question about accommodation needs, in Portuguese', { label: 'Você precisa de alguma adaptação?' }],
-    ['multiple: true', { multiple: true }],
     ['Job posting text beside the valid params', { jobText: 'Acme builds payment rails.' }],
   ])('refuses %s as a bad request', async (_name, params) => {
     const r = await factPick(params)

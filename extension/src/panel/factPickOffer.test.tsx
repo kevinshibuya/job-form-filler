@@ -9,8 +9,9 @@ import { field, installHeldMappingHost, rowOf, status } from './testing/heldMapp
  * Where "Pick with AI" is offered, at the panel seam (spec #146, ticket #149):
  * the App renders against a fake Native host whose first Resolution step
  * decides every Field. The button shows on a Needs input single-choice Control
- * which nothing stored answers, whether or not the Scan read its Options
- * (ticket #151), and a click, never a Scan, sends one `fact.pick` request.
+ * or checkbox group (ticket #154) which nothing stored answers, whether or not
+ * the Scan read its Options (ticket #151), and a click, never a Scan, sends
+ * one `fact.pick` request.
  */
 
 const RADIO = 'Have you worked with TypeScript?'
@@ -75,6 +76,14 @@ describe('where "Pick with AI" is offered', () => {
     expect(pickIn(SELECT)).not.toBeNull()
   })
 
+  it('shows on a Needs input checkbox group, and not on a Consent checkbox (ticket #154)', async () => {
+    await mountScanned()
+    expect(rowOf(GROUP)?.getAttribute('data-jff-tier')).toBe('needs_input')
+    expect(pickIn(GROUP)).not.toBeNull()
+    expect(rowOf(CONSENT)?.getAttribute('data-jff-tier')).toBe('needs_input')
+    expect(pickIn(CONSENT)).toBeNull()
+  })
+
   it('shows on a Needs input dropdown whose Options the Scan left unknown', async () => {
     await mountScanned()
     expect(rowOf(DROPDOWN)?.getAttribute('data-jff-tier')).toBe('needs_input')
@@ -83,7 +92,7 @@ describe('where "Pick with AI" is offered', () => {
 
   it('is absent from every row the rule leaves out', async () => {
     await mountScanned()
-    for (const label of [KEYED, SAVED, IDENTIFIED, ACCOMMODATION, DEMOGRAPHIC, CONSENT, TEXT, GROUP, PROPOSED]) {
+    for (const label of [KEYED, SAVED, IDENTIFIED, ACCOMMODATION, DEMOGRAPHIC, CONSENT, TEXT, PROPOSED]) {
       expect(rowOf(label), label).toBeDefined()
       expect(pickIn(label), label).toBeNull()
     }
@@ -126,6 +135,13 @@ describe('what a click sends', () => {
     expect(host.factPicks).toEqual([{
       label: RADIO, description: 'Answer for production work only.', options: ['Yes', 'No'], multiple: false, cvText: RESUME_TEXT,
     }])
+  })
+
+  it('sends a checkbox group\'s Options with multiple: true', async () => {
+    await mountScanned()
+    fireEvent.click(pickIn(GROUP)!)
+    await waitFor(() => { expect(host.factPicks).toHaveLength(1) })
+    expect(host.factPicks[0]).toEqual({ label: GROUP, options: ['Git', 'Docker', 'Vim'], multiple: true })
   })
 
   it('leaves out the help text for a Field with none, and the Resume text for a user with no Resume', async () => {

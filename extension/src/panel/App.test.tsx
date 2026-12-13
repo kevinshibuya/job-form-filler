@@ -1555,7 +1555,7 @@ describe('App — per-field generating state (B3)', () => {
     expect(screen.queryByDisplayValue('Dead-page draft')).toBeNull()
   })
 
-  it('Generate all remaining leaves a checkbox group row and a Consent checkbox row out of its count', async () => {
+  it('Generate all remaining counts a checkbox group row, which offers the Fact pick (ticket #154), and leaves a Consent checkbox row out', async () => {
     installNeedsInputScan((_params, requestId) => ({ requestId, ok: true, result: { draft: 'unused' } }), [
       { frameId: -1, fid: 2, epoch: 1, label: 'Pronouns', name: 'pronouns', idAttr: null, kind: 'checkboxgroup', options: ['He/him', 'She/her'], required: false, visible: true, currentValue: null, demographic: false },
       { frameId: -1, fid: 3, epoch: 1, label: 'I agree to be contacted', name: 'consent', idAttr: null, kind: 'checkbox', options: [], required: false, visible: true, currentValue: null, demographic: false },
@@ -1563,8 +1563,9 @@ describe('App — per-field generating state (B3)', () => {
     render(<App />)
     await waitFor(() => expect(document.querySelector('[data-jff-status]')?.getAttribute('data-jff-status')).toBe('done'))
     expect(screen.getByRole('group', { name: 'Pronouns' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Generate all remaining (2)' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Generate all remaining (3)' })).toBeTruthy()
     expect(screen.getAllByRole('button', { name: 'Generate with AI' })).toHaveLength(2)
+    expect(screen.getAllByRole('button', { name: 'Pick with AI' })).toHaveLength(1)
   })
 
   it('generates all remaining sequentially with a progress label', async () => {

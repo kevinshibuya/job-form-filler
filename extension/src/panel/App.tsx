@@ -4,7 +4,7 @@ import { AboutMeSchema, AppliedTextsSchema, base64ByteLength, CapturedPageSchema
 import { BANNER_BASE, BANNER_BAD, SelfCheckBanner } from './Banner'
 import { FieldRow, WaitingRow } from './FieldRow'
 import { offersGeneration } from './generationOffer'
-import { landFactPick, offersFactPick, readOf, requestFactPick, type FactPickOutcome, type FactPickRequest, type FieldRead } from './factPick'
+import { landFactPick, offersFactPick, readOf, requestFactPick, takesSet, type FactPickOutcome, type FactPickRequest, type FieldRead } from './factPick'
 import { buildRows, refOf, type Row } from './group'
 import { captureFrame, captureRequest, heldValues } from './capture'
 import { createHostPort, ERROR_COPY, hostErrorText, type HostPort } from './port'
@@ -1723,6 +1723,7 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
       label: row.field.label ?? '',
       ...(description === undefined || description.trim() === '' ? {} : { description }),
       options: row.field.options,
+      multiple: takesSet(row.field.kind),
       ...(cvText === null ? {} : { cvText }),
       editAtClick: edits[ref],
     }

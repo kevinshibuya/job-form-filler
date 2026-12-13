@@ -95,6 +95,16 @@ describe('the Side panel shows a checkbox group as one row', () => {
     expect(view.queryByRole('button', { name: 'Generate with AI' })).toBeNull()
   })
 
+  it('a Needs input group row offers Pick with AI, and the Consent row beside it does not (ticket #154)', () => {
+    const fields = scan('lever-pronoun-group')
+    const pronouns = only(fields, /^pronouns$/i)
+    const consent = only(fields, /consent to contact me/i)
+    const group = within(render(<Panel field={pronouns} resolution={needsInput(pronouns)} onFill={noop} />).container)
+    expect(group.getByRole('button', { name: 'Pick with AI' })).toBeTruthy()
+    const tick = within(render(<Panel field={consent} resolution={needsInput(consent, { reason: 'consent-checkbox' })} onFill={noop} />).container)
+    expect(tick.queryByRole('button', { name: 'Pick with AI' })).toBeNull()
+  })
+
   it('ticking Options in the row and pressing Fill ticks exactly those boxes on the page', async () => {
     const source = only(scan('lever-source-group'), /how did you hear about us/i)
     const fills: Promise<unknown>[] = []

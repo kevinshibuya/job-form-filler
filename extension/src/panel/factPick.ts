@@ -1,5 +1,5 @@
 import {
-  ACCOMMODATION_REASON, FACT_PICK_MAX_OPTIONS, FactPickResultSchema, OPTIONS_READ, asksAboutAccommodation,
+  ACCOMMODATION_REASON, FACT_PICK_MAX_OPTIONS, FactPickResultSchema, OPTIONS_READ, asksAboutAccommodation, optionSetLabels, optionSetValue,
   type BasisItem, type FieldHandle, type FillReport, type HostErrorKind, type Resolution, type WidgetKind,
 } from '@jff/shared'
 import { refOf, type Row } from './group'
@@ -23,12 +23,19 @@ export const FACT_PICK_TOO_MANY = 'fact-pick-too-many'
 /** The click's read of a dropdown reported no Options: no request was made (ticket #151). */
 export const FACT_PICK_NO_OPTIONS = 'fact-pick-no-options'
 
-/** The Controls that take one Option. A checkbox group takes a set, and a lone checkbox is a Consent checkbox. */
-const SINGLE_CHOICE: ReadonlySet<WidgetKind> = new Set(['select', 'combobox', 'radiogroup', 'choice'])
+/** The Controls a Fact pick is offered on: those that take one Option, and a
+ *  checkbox group, which takes a set (ticket #154). A lone checkbox is a
+ *  Consent checkbox and never offers it. */
+const PICKABLE: ReadonlySet<WidgetKind> = new Set(['select', 'combobox', 'radiogroup', 'choice', 'checkboxgroup'])
+
+/** Whether the Control takes a set of Options: a checkbox group. */
+export function takesSet(kind: WidgetKind): boolean {
+  return kind === 'checkboxgroup'
+}
 
 /**
- * Whether a row offers "Pick with AI": a Needs input single-choice Control
- * whose Field no Known key, no Saved answer and no identified stored Value
+ * Whether a row offers "Pick with AI": a Needs input single-choice Control or
+ * checkbox group whose Field no Known key, no Saved answer and no identified stored Value
  * answers, with a question to read, and not a question about accommodation
  * needs by its wording (the rule Generation's offer reads). Its Options need
  * not be known: a dropdown a Scan left unread is read on the click (ticket
@@ -37,7 +44,7 @@ const SINGLE_CHOICE: ReadonlySet<WidgetKind> = new Set(['select', 'combobox', 'r
 export function offersFactPick(row: Pick<Row, 'field' | 'resolution'>): boolean {
   const { field, resolution } = row
   return resolution.tier === 'needs_input'
-    && SINGLE_CHOICE.has(field.kind)
+    && PICKABLE.has(field.kind)
     && resolution.key === null
     && resolution.answerId === null
     && resolution.source !== 'saved_answer' && resolution.source !== 'llm_reuse'
@@ -53,6 +60,8 @@ export interface FactPickRequest {
   label: string
   description?: string
   options: string[]
+  /** A checkbox group: the model may pick a set (ticket #154). */
+  multiple: boolean
   cvText?: string
   /** The row's edit when the click was made: a pick lands only while it is unchanged. */
   editAtClick: string | undefined
@@ -96,7 +105,7 @@ export async function requestFactPick(port: HostPort | null | undefined, req: Fa
       label: req.label,
       ...(req.description === undefined ? {} : { description: req.description }),
       options: req.options,
-      multiple: false,
+      multiple: req.multiple,
       ...(req.cvText === undefined ? {} : { cvText: req.cvText }),
     })
     if (!r.ok) return { kind: 'failed', error: r.error }
@@ -105,12 +114,20 @@ export async function requestFactPick(port: HostPort | null | undefined, req: Fa
     const result = parsed.data
     if (result.outcome === 'none') return result.missing === undefined || result.missing.trim() === '' ? { kind: 'none' } : { kind: 'none', missing: result.missing }
     if (result.outcome === 'unchecked') return { kind: 'unchecked' }
-    const picks = result.picks.flatMap((p) => {
+    const seen = new Set<number>()
+    const picks: { option: string; items: BasisItem[] }[] = []
+    for (const p of result.picks) {
       const option = req.options[p.position]
-      return option === undefined ? [] : [{ option, items: p.basis }]
-    })
-    // A single-choice Control takes one Option: anything else is no pick the panel can show.
-    return picks.length === 1 ? { kind: 'picked', picks } : { kind: 'failed' }
+      // A position outside the Options sent is a reply the panel cannot show.
+      if (option === undefined) return { kind: 'failed' }
+      if (seen.has(p.position)) continue
+      seen.add(p.position)
+      picks.push({ option, items: p.basis })
+    }
+    // A single-choice Control takes one Option, a checkbox group at least one:
+    // anything else is no pick the panel can show.
+    const fits = req.multiple ? picks.length >= 1 : picks.length === 1
+    return fits ? { kind: 'picked', picks } : { kind: 'failed' }
   } catch {
     return { kind: 'failed' }
   }
@@ -154,7 +171,11 @@ function landOutcome<S extends { epoch: number; resolutions: Resolution[]; edits
   const { basis: _basis, missing: _missing, ...rest } = current
   const resolutions = [...s.resolutions]
   if (outcome.kind === 'picked') {
-    resolutions[at] = { ...rest, tier: 'proposed', value: outcome.picks[0]!.option, reason: FACT_PICK, basis: outcome.picks }
+    // A set is its wordings in page order, one per line, as the row's tick boxes write it.
+    const value = req.multiple
+      ? optionSetValue(req.options.filter((o) => outcome.picks.some((p) => p.option === o)))
+      : outcome.picks[0]!.option
+    resolutions[at] = { ...rest, tier: 'proposed', value, reason: FACT_PICK, basis: outcome.picks }
     const { [ref]: _edit, ...edits } = s.edits
     return { ...s, resolutions, edits }
   }
@@ -173,6 +194,23 @@ function reasonOf(outcome: Exclude<FactPickOutcome, { kind: 'picked' | 'none' }>
     case 'read_failed': return outcome.reason
     case 'failed': return FACT_PICK_FAILED
   }
+}
+
+/**
+ * The Basis a checkbox group row shows for its current Value: for each Option
+ * the AI picked that is still ticked, that Option's items, in page order. An
+ * Option the user ticked by hand has none.
+ */
+export function groupBasisShown(
+  resolution: Resolution, value: string, options: readonly string[], same: (a: string, b: string) => boolean,
+): { option: string; items: BasisItem[] }[] {
+  if (resolution.reason !== FACT_PICK) return []
+  const ticked = optionSetLabels(value)
+  return options.flatMap((option) => {
+    if (!ticked.some((t) => same(t, option))) return []
+    const items = resolution.basis?.find((b) => same(b.option, option))?.items ?? []
+    return items.length === 0 ? [] : [{ option, items }]
+  })
 }
 
 /** The Basis the row shows for its current Value: the picked Option's, while the Value is that Option. */
