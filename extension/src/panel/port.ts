@@ -1,4 +1,4 @@
-import type { HostError, HostErrorKind, HostRequest, HostResponse, SelfCheck } from '@jff/shared'
+import { TASKS, type HostError, type HostErrorKind, type HostRequest, type HostResponse, type ModelInfo, type SelfCheck, type Task, type TaskAssignment } from '@jff/shared'
 
 /** Compile-time test-seam flag, defined in vite.config.ts (and by vitest). A
  *  release build defines it false, which strips the fake port from the bundle. */
@@ -145,6 +145,32 @@ const FAKE_SELF_CHECK: SelfCheck = {
   ],
 }
 
+/** The canned models of each kind, with their efforts. */
+const FAKE_MODELS: Record<'claude' | 'codex', ModelInfo[]> = {
+  claude: [
+    { id: 'claude-opus-5-5', displayName: 'Claude Opus 5.5', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: null },
+    { id: 'claude-sonnet-5-5', displayName: 'Claude Sonnet 5.5', efforts: ['low', 'medium', 'high', 'max'], defaultEffort: null },
+  ],
+  codex: [{ id: 'gpt-6.2-sol', displayName: 'GPT-6.2-Sol', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'medium' }],
+}
+
+const fakeProvider = (id: number): TaskAssignment['provider'] => {
+  const p = FAKE_SELF_CHECK.providers.find((x) => x.id === id)!
+  return { id: p.id, name: p.name, kind: p.kind }
+}
+
+/** A Task's default with both canned Providers: the writers on Claude, the rest on Codex. */
+const fakeAssignment = (task: Task): TaskAssignment => (task === 'generate' || task === 'applicationEmail'
+  ? { task, source: 'default', provider: fakeProvider(1), model: 'claude-opus-5-5', effort: null }
+  : { task, source: 'default', provider: fakeProvider(2), model: 'gpt-6.2-sol', effort: null })
+
+/** `assignments.set`'s answer: the row as the request chose it. */
+function fakeChosen(params: unknown): TaskAssignment | null {
+  const p = params as Partial<{ task: Task; providerId: number; model: string; effort: string | null }> | null
+  if (p?.task === undefined || p.providerId === undefined || p.model === undefined) return null
+  return { task: p.task, source: 'chosen', provider: fakeProvider(p.providerId), model: p.model, effort: p.effort ?? null }
+}
+
 /**
  * In-page stand-in for the native port. Two modes:
  *  - a Playwright test may install `window.__jffHostBridge`, in which case every
@@ -202,6 +228,12 @@ export function createFakeHostPort(): HostPort {
           })),
           bootstrapPaths: { claude: '/usr/local/bin/claude', codex: '/usr/local/bin/codex' },
         },
+        // The Model assignments: every Task on its default for the two canned
+        // Providers, and each Provider's models. A change answers the row as chosen.
+        'assignments.list': { assignments: TASKS.map(fakeAssignment) },
+        'assignments.set': fakeChosen(params),
+        'assignments.reset': fakeAssignment(((params as { task?: Task } | null)?.task) ?? 'mapping'),
+        'providers.models': { models: FAKE_MODELS[(params as { id?: number } | null)?.id === 2 ? 'codex' : 'claude'] },
         // The Mail account: the canned host has none, so the settings page shows the wizard.
         'mail.status': { state: 'none' },
         // A Capture: the canned host writes nothing and says so.

@@ -122,10 +122,10 @@ async function page(): Promise<void> {
 }
 
 describe('the Providers section', () => {
-  it('opens at #providers, after Mail in the nav', async () => {
+  it('opens at #providers, between Mail and Model assignments in the nav', async () => {
     await page()
     const nav = screen.getByRole('navigation', { name: 'Settings sections' })
-    expect(within(nav).getAllByRole('link').map((a) => a.textContent)).toEqual(['Mail', 'Providers'])
+    expect(within(nav).getAllByRole('link').map((a) => a.textContent)).toEqual(['Mail', 'Providers', 'Model assignments'])
     expect(within(nav).getByRole('link', { name: 'Providers' }).getAttribute('aria-current')).toBe('page')
   })
 

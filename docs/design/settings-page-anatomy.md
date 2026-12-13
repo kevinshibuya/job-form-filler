@@ -133,3 +133,52 @@ nothing), the version (not read), the per-row switch (a Provider has no on/off),
 the brand icons (the kind is named in words), the `+` beside the title (the
 list's last row adds), the second home path and launch arguments (a Provider has
 neither), and a nav group label (the page has two sections).
+
+## The Model assignments section (spec #120, ticket #136)
+
+Transcribed from the Models part of T3 Code's Providers section: the bottom of a
+Provider's right pane, below "Environment". No screenshot was attached to the
+ticket, so it was captured from the running app on 2026-12-12, for a Codex and
+a Claude Provider, at 2880 by 1648 device pixels. The captures stay outside the
+repo. The spine is that Models part; the page frame stays as recorded above.
+
+### Inventory
+
+| Slot | Record |
+| --- | --- |
+| Heading | "Models", the sub-heading size of "Runtime" and "Environment" (about 17px semibold), about 40px of space above it, no hairline. |
+| Intro | One muted sentence under the heading, about 13px, two lines at most: where the model choices are kept and who shares them. |
+| Toolbar | A rounded outline "Filter models" text field at the left, about 225px by 28px. At the right, a muted text action "Disable all", then a muted count, "14 models · 2 favorites". |
+| Add action | A muted text action with a leading `+`, "Add custom model", right-aligned on its own line under the toolbar. |
+| Group labels | "Favorites" and "All", muted, about 13px, left-aligned with the rows, with extra space above "All". |
+| Model row | One line, about 28px apart, no hairlines between rows. Left to right: a 12px star (filled amber for a favourite, grey outline otherwise), the model's display name at full contrast, about 15px, then its id in monospace, muted, 8px after. At the right: a muted label ("Fast mode") where the model has it, two small arrow icons that reorder, then a pill switch. |
+| Disabled controls | The first row's up arrow and the last row's down arrow are muted further. |
+| Effort | Not in view. The pane offers no effort choice and no default-model dropdown. |
+| Custom model | Only the "Add custom model" action, which was left closed. |
+
+### Absence list
+
+Not in the Models part, and so not in the section: no card per model, no
+hairlines between model rows, no badge or pill (the "Fast mode" mark is muted
+words), no filled button, no icon beside a row's text but the star.
+
+### What the section takes
+
+| Section part | Traces to |
+| --- | --- |
+| Title "Model assignments" and one muted sentence under it: the default follows the Providers that exist, and a change is used at the next AI call | Heading, Intro |
+| One row per Task, in the Task list's order, the Task's glossary name at full contrast | Model row (the model's name becomes the Task's) |
+| Under the Task's name, muted: "Default" or "Chosen", and for a chosen row a "Reset" text action after it | Model row's muted label ("Fast mode"), the toolbar's muted text action ("Disable all") |
+| The row's controls at its right: three outline dropdowns, Provider, Model and Effort | The Chat section's outline dropdowns (graft), the Providers section's field-row geometry |
+| The model dropdown lists each model by display name; its last choice, "Other model id…", opens an outline monospace field for a typed id | Model row's name and monospace id, "Add custom model" |
+| The Effort dropdown's first choice is the model's default, named "Default", with the default's own name after it when the Provider names one | The ticket; the reference has no effort control |
+| A muted line under the controls when a Provider's list cannot be read | Intro's muted line |
+| The same-model warning, one amber line under the row's controls | The Providers section's signed-out state words (amber, words, no dot) |
+| The row an anchor names on a ground one step lighter, as the Providers list's current row | The Providers section's current list row |
+| One group around the rows, with hairlines between them | The page frame's Group (graft): the section stands alone on the page, not inside a pane |
+| Model assignments in the nav with a 16px line icon | Nav items |
+
+Cut: the filter field and the count (eight fixed rows need no filter), the
+group labels (the rows keep the Task list's order, defaults and choices mixed),
+the star, the reorder arrows and the switch (a Task's model is a choice, not a
+favourite, an order or an on/off), and "Disable all".

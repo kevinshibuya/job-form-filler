@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
+import { AssignmentsSection } from './AssignmentsSection'
 import { MailSection } from './MailSection'
 import { ProvidersSection } from './ProvidersSection'
 import { HAIRLINE, MUTED, NAV_GROUND, PAGE_GROUND } from './look'
@@ -24,6 +25,18 @@ function ProvidersIcon() {
   )
 }
 
+/** A 16px line icon for Model assignments: three rows, each set to a choice. */
+function ModelsIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
+      <path d="M2.5 4h11M2.5 8h11M2.5 12h11" strokeLinecap="round" />
+      <circle cx="10" cy="4" r="1.5" fill="currentColor" />
+      <circle cx="5.5" cy="8" r="1.5" fill="currentColor" />
+      <circle cx="11.5" cy="12" r="1.5" fill="currentColor" />
+    </svg>
+  )
+}
+
 interface Section {
   /** The section's anchor: `#mail` opens it, and so does `#mail/<anything>`. */
   id: string
@@ -39,6 +52,7 @@ interface Section {
 const SECTIONS: readonly Section[] = [
   { id: 'mail', label: 'Mail', icon: <MailIcon />, content: () => <MailSection /> },
   { id: 'providers', label: 'Providers', icon: <ProvidersIcon />, content: () => <ProvidersSection /> },
+  { id: 'models', label: 'Model assignments', icon: <ModelsIcon />, content: () => <AssignmentsSection /> },
 ]
 
 /** The section the address's anchor names before its slash (`#models/mapping`

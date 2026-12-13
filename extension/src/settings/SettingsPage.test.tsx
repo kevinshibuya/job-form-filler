@@ -6,8 +6,8 @@ import { installFakeBrowser } from './testing/fakeBrowser'
 /**
  * The settings page (spec #66, ticket #77), rendered whole on the fake browser:
  * a nav column of sections, a breadcrumb, and the current section's content.
- * Its sections are Mail, which with no Mail account is the wizard, and
- * Providers (spec #120, ticket #135).
+ * Its sections are Mail, which with no Mail account is the wizard,
+ * Providers (spec #120, ticket #135) and Model assignments (ticket #136).
  */
 
 installFakeBrowser()
@@ -18,7 +18,7 @@ describe('the settings page', () => {
     expect(document.querySelector('[data-jff-settings-root]')).not.toBeNull()
     const nav = screen.getByRole('navigation', { name: 'Settings sections' })
     const items = within(nav).getAllByRole('link')
-    expect(items.map((a) => a.textContent)).toEqual(['Mail', 'Providers'])
+    expect(items.map((a) => a.textContent)).toEqual(['Mail', 'Providers', 'Model assignments'])
     expect(items[0]!.getAttribute('aria-current')).toBe('page')
   })
 
@@ -71,7 +71,21 @@ describe('the settings page at an anchor', () => {
     expect(screen.queryByRole('region', { name: 'Mail' })).toBeNull()
   })
 
-  it.each(['#models', '#models/mapping', '#usage', '#nowhere'])('at %s, whose section is not here yet, shows the first section', (hash) => {
+  it('at #models/mapping shows the Model assignments section, with the canned host\'s eight Tasks and Mapping marked', async () => {
+    history.replaceState(null, '', '#models/mapping')
+    render(<SettingsPage />)
+    expect(current()).toBe('Model assignments')
+    const models = screen.getByRole('region', { name: 'Model assignments' })
+    await waitFor(() => expect(within(models).getAllByRole('group').map((g) => g.getAttribute('aria-label'))).toEqual([
+      'Fact extraction', 'Mapping', 'Option pick', 'Generation', 'Draft check',
+      'Apply address pick', 'Application email', 'Application email check',
+    ]))
+    expect(within(models).getByRole('group', { name: 'Mapping' }).getAttribute('aria-current')).toBe('true')
+    await waitFor(() => expect((within(within(models).getByRole('group', { name: 'Generation' })).getByLabelText('Model') as HTMLSelectElement).value)
+      .toBe('claude-opus-5-5'))
+  })
+
+  it.each(['#usage', '#nowhere'])('at %s, whose section is not here yet, shows the first section', (hash) => {
     history.replaceState(null, '', hash)
     render(<SettingsPage />)
     expect(current()).toBe('Mail')
