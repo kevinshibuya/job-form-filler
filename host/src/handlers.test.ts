@@ -41,11 +41,8 @@ beforeEach(() => {
     config: { claudePath: '/bin/true', codexPath: '/bin/true', projectsPaths: [], dbPath: ':memory:', authCachePath: '/tmp/jff-auth.json', capturesDir: '/nonexistent/jff-captures', privateStringsPath: '/nonexistent/jff-private-strings.txt' },
     selfCheckFn: async () => ({
       node: { ok: true, version: 'v20.0.0' },
-      claude: { ok: true, path: '/bin/true', detail: 'found' },
-      auth: { ok: true, detail: 'logged in' },
-      codex: { ok: true, path: '/bin/true', detail: 'found' },
-      codexAuth: { ok: true, detail: 'logged in' },
       db: { ok: true, path: ':memory:' },
+      providers: [],
     }),
   }
 })

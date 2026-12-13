@@ -1,11 +1,10 @@
 import type Database from 'better-sqlite3'
-import type { HostResponse, Provider } from '@jff/shared'
+import type { HostResponse } from '@jff/shared'
 import { createAiCaller, type SleepFn } from './ai/aiCaller.js'
-import { PROVIDER_KINDS, type DriverRegistry, type ProviderDriver, type ProviderKind } from './ai/driver.js'
-import { createProviderPool, type ProviderPool } from './ai/providerPool.js'
+import type { DriverRegistry, ProviderKind } from './ai/driver.js'
+import { createProviderPool } from './ai/providerPool.js'
 import type { HostConfig } from './config.js'
 import { DatabaseTooNew } from './db/migrations.js'
-import { listProviders } from './db/providers.js'
 import { openDbReadOnly } from './db/repos.js'
 import { encodeMessage, FrameReader, MessageTooLarge } from './framing.js'
 import { handleRaw, type HandlerDeps } from './handlers.js'
@@ -15,7 +14,7 @@ import { createMailRequests } from './mail/requests.js'
 import type { SecretStore } from './mail/secretStore.js'
 import { bootstrapProviders } from './providerBootstrap.js'
 import { createProviderRouter } from './providerDefaults.js'
-import { selfCheck } from './selfcheck.js'
+import { createSelfCheck } from './selfcheck.js'
 
 /** Everything the Native host runs on. The shipped entry (index.ts) builds the
  *  real ones; a test passes its own. */
@@ -58,17 +57,7 @@ export function startHost(deps: HostDeps): void {
     ai: createAiCaller({ route: createProviderRouter(db, pool), ...(deps.sleep === undefined ? {} : { sleep: deps.sleep }) }),
     mail: createMailRequests(deps.mail),
     ...(refusal === undefined ? {} : { dbRefusal: refusal }),
-    selfCheckFn: async () => {
-      const first = await firstOfEachKind(db, pool)
-      return selfCheck({
-        drivers: { claude: first.claude?.driver ?? null, codex: first.codex?.driver ?? null },
-        claudePath: first.claude?.provider.binaryPath ?? bootstrapPaths.claude,
-        codexPath: first.codex?.provider.binaryPath ?? bootstrapPaths.codex,
-        dbPath: config.dbPath,
-        dbOk: () => { try { db.prepare('SELECT 1').get(); return true } catch { return false } },
-        ...(refusal === undefined ? {} : { dbRefusal: refusal }),
-      })
-    },
+    selfCheckFn: createSelfCheck({ db, pool, dbPath: config.dbPath, ...(refusal === undefined ? {} : { dbRefusal: refusal }) }),
   }
 
   const write = (res: HostResponse): void => {
@@ -105,25 +94,6 @@ export function startHost(deps: HostDeps): void {
     void pool.stopAll().finally(() => deps.exit(0))
   })
   log('info', 'host started', { dbPath: config.dbPath, refused: refusal !== undefined })
-}
-
-/**
- * Each kind's first Provider and its live driver, read from the database now,
- * after the drivers of removed Providers are stopped. A database that cannot
- * be read (one a newer version wrote) has none.
- */
-async function firstOfEachKind(
-  db: Database.Database, pool: ProviderPool,
-): Promise<Partial<Record<ProviderKind, { provider: Provider; driver: ProviderDriver }>>> {
-  let providers: Provider[]
-  try { providers = listProviders(db) } catch { providers = [] }
-  await pool.sync(providers)
-  const out: Partial<Record<ProviderKind, { provider: Provider; driver: ProviderDriver }>> = {}
-  for (const kind of PROVIDER_KINDS) {
-    const provider = providers.find((p) => p.kind === kind)
-    if (provider !== undefined) out[kind] = { provider, driver: await pool.driverFor(provider) }
-  }
-  return out
 }
 
 function openOrRefuse(

@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { CityPartsSchema, EnumFieldSchema, FieldClassSchema, FieldHandleSchema, PhonePartsSchema, ResolutionSchema } from './field.js'
 import { FIELD_KEYS } from './keys.js'
 import { CaptureSaveParamsSchema } from './capture.js'
-import { ProviderAddParamsSchema, ProviderEditParamsSchema, ProviderIdSchema } from './providers.js'
+import { ProviderAddParamsSchema, ProviderEditParamsSchema, ProviderIdSchema, ProviderKindSchema } from './providers.js'
 
 // Re-exported so `./messages.js` alone carries the field-identity types it
 // builds its request/response schemas from (see shared/src/messages.test.ts).
@@ -645,15 +645,29 @@ export const HostRequestSchema = z.discriminatedUnion('method', [
 export type HostRequest = z.infer<typeof HostRequestSchema>
 export type HostMethod = HostRequest['method']
 
+/** One Provider as the Self-check found it (spec #120, decision 57): read
+ *  from its account, never from an AI call. A Provider works when it is both
+ *  installed and signed in; the detail line says what is wrong when it is not.
+ *  The account's type and plan are null when the driver does not know them. */
+export const SelfCheckProviderSchema = z.object({
+  id: ProviderIdSchema,
+  name: z.string(),
+  kind: ProviderKindSchema,
+  installed: z.boolean(),
+  signedIn: z.boolean(),
+  detail: z.string(),
+  accountType: z.string().nullable(),
+  plan: z.string().nullable(),
+})
+export type SelfCheckProvider = z.infer<typeof SelfCheckProviderSchema>
+
 export const SelfCheckSchema = z.object({
   node: z.object({ ok: z.boolean(), version: z.string() }),
-  claude: z.object({ ok: z.boolean(), path: z.string(), detail: z.string() }),
-  auth: z.object({ ok: z.boolean(), detail: z.string() }),
-  codex: z.object({ ok: z.boolean(), path: z.string(), detail: z.string() }),
-  codexAuth: z.object({ ok: z.boolean(), detail: z.string() }),
   // detail: why the database is not usable, when the host knows (a file from a
   // newer version of the tool). Absent on older hosts.
   db: z.object({ ok: z.boolean(), path: z.string(), detail: z.string().optional() }),
+  /** Every Provider, in the order they were created. */
+  providers: z.array(SelfCheckProviderSchema),
 })
 export type SelfCheck = z.infer<typeof SelfCheckSchema>
 

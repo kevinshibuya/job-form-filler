@@ -8,11 +8,11 @@ import { startFixtureServer } from './static-server'
 
 const SELF_CHECK = {
   node: { ok: true, version: 'v20.0.0' },
-  claude: { ok: true, path: '(fake)', detail: 'found' },
-  auth: { ok: true, detail: 'logged in' },
-  codex: { ok: true, path: '(fake)', detail: 'found' },
-  codexAuth: { ok: true, detail: 'logged in' },
   db: { ok: true, path: '(fake)' },
+  providers: [
+    { id: 1, name: 'Claude Code', kind: 'claude', installed: true, signedIn: true, detail: 'signed in', accountType: null, plan: null },
+    { id: 2, name: 'Codex', kind: 'codex', installed: true, signedIn: true, detail: 'signed in', accountType: null, plan: null },
+  ],
 }
 
 interface BridgeReq { requestId: string; method: string; params: unknown }
