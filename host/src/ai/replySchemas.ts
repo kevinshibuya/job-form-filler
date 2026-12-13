@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import { z } from 'zod/v3'
 import { FIELD_KEYS, FieldClassSchema, type Task } from '@jff/shared'
 
 /**

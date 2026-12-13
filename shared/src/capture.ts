@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import { z } from 'zod/v3'
 import { EnumFieldSchema, ResolutionSchema, type EnumField, type Resolution } from './field.js'
 import { JobTextSourceSchema } from './jobText.js'
 

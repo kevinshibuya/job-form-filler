@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import { z } from 'zod/v3'
 import { HOST_ERROR_KINDS, type HostErrorKind, type ProviderKind, type Task } from '@jff/shared'
 import type { JsonSchema } from './replySchemas.js'
 

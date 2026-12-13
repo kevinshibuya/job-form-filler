@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import { z } from 'zod/v3'
 
 /*
  * Providers (spec #120, ticket #127): each signed-in AI account the tool runs

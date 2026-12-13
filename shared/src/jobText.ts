@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import { z } from 'zod/v3'
 
 /**
  * The Job posting text (spec #41): where a Session's text came from, and the

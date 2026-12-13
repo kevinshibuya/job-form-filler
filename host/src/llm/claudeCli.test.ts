@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { z } from 'zod'
+import { z } from 'zod/v3'
 import { buildArgv, createClaudeRunner, ClaudeError, type RunResult } from './claudeCli.js'
 
 const Schema = z.object({ ok: z.boolean() })

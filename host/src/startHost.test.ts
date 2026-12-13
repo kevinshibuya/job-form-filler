@@ -236,4 +236,21 @@ describe('the Native host process', () => {
     child.stdin.end()
     expect(await exited).toBe(0)
   }, 60_000)
+
+  it('reads a Claude Code Provider\'s account through the Agent SDK for its Self-check', async () => {
+    const { child, request } = spawnEntry(tempHome())
+    // An executable that is not Claude Code: the SDK starts it, and it exits
+    // before it answers, so the account cannot be read.
+    const added = await request({ requestId: 'pa-1', method: 'providers.add', params: { kind: 'claude', name: 'Claude Code', binaryPath: '/usr/bin/false' } })
+    expect(added).toMatchObject({ ok: true })
+
+    const check = await request(selfCheckReq)
+    expect(check).toMatchObject({ ok: true, result: { providers: [{ kind: 'claude', installed: true, signedIn: false }] } })
+    const detail = (check as { result: { providers: { detail: string }[] } }).result.providers[0]!.detail
+    expect(detail).toMatch(/could not be read: Claude Code process exited/)
+
+    const exited = new Promise<number | null>((ok) => child.on('exit', ok))
+    child.stdin.end()
+    expect(await exited).toBe(0)
+  }, 60_000)
 })

@@ -4,7 +4,9 @@ import type { HostResponse, Provider, ProviderKind, SelfCheck } from '@jff/share
 import { createAiCaller } from './ai/aiCaller.js'
 import type { AccountReading, ProviderSpec } from './ai/driver.js'
 import { createProviderPool } from './ai/providerPool.js'
-import { createTempClaudeDriver, createTempCodexDriver, type TempAccountIo } from './ai/tempDrivers.js'
+import { createClaudeDriver } from './ai/claudeDriver.js'
+import { createTempCodexDriver, type TempAccountIo } from './ai/tempDrivers.js'
+import { claudeTranscript, replayQuery } from './testing/claudeReplay.js'
 import type { HostConfig } from './config.js'
 import { addProvider } from './db/providers.js'
 import { openDb } from './db/repos.js'
@@ -187,29 +189,29 @@ describe('selfCheck', () => {
   })
 })
 
-describe('the Self-check over the temporary drivers: today\'s cached sign-in probe', () => {
+describe('the Self-check over the shipped drivers', () => {
   const io = (over: Partial<TempAccountIo> = {}): TempAccountIo => ({
     fileExists: () => true, readAuthCache: () => null, writeAuthEntry: vi.fn(), now: () => new Date('2026-07-27T12:00:00Z'), ...over,
   })
 
-  it('reports a missing claude as not installed and does not probe it, and probes the codex that is there', async () => {
-    const claudePath = '/opt/tools/bin/claude'
+  it('reports a missing claude as not installed and does not start it, and probes the codex that is there', async () => {
+    const claudePath = '/nonexistent/tools/bin/claude'
     const codexPath = '/opt/tools/bin/codex'
     const files = io({ fileExists: (p) => p !== claudePath })
-    const claudeProbe = vi.fn(async () => ({ ok: true }))
+    const claude = replayQuery(claudeTranscript('account'))
     const codexProbe = vi.fn(async () => ({ ok: true }))
     const r = await selfCheck({
       dbPath: '/tmp/jff-test.sqlite', dbOk: () => true,
       providers: [
-        { provider: { id: 1, name: 'Claude Code', kind: 'claude' }, driver: createTempClaudeDriver({ kind: 'claude', binaryPath: claudePath, configHome: '', auth: 'signIn' }, { io: files, runner: { complete: claudeProbe } }) },
+        { provider: { id: 1, name: 'Claude Code', kind: 'claude' }, driver: createClaudeDriver({ kind: 'claude', binaryPath: claudePath, configHome: '', auth: 'signIn' }, { query: claude.query }) },
         { provider: { id: 2, name: 'Codex', kind: 'codex' }, driver: createTempCodexDriver({ kind: 'codex', binaryPath: codexPath, configHome: '', auth: 'signIn' }, { io: files, runner: { complete: codexProbe } }) },
       ],
     })
     expect(r.providers).toMatchObject([
-      { name: 'Claude Code', installed: false, signedIn: false, detail: 'not checked (claude CLI missing)' },
+      { name: 'Claude Code', installed: false, signedIn: false, detail: `Claude Code was not found at ${claudePath}.` },
       { name: 'Codex', installed: true, signedIn: true, detail: 'logged in' },
     ])
-    expect(claudeProbe).not.toHaveBeenCalled()
+    expect(claude.queries).toHaveLength(0)
     expect(codexProbe).toHaveBeenCalledTimes(1)
   })
 })
