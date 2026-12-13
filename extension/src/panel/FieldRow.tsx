@@ -1,7 +1,9 @@
-import type { EnumField, FieldKey, ResolutionTier, ValueType } from '@jff/shared'
+import type { BasisItem, EnumField, FieldKey, ResolutionTier, ValueType } from '@jff/shared'
 import { ACCOMMODATION_REASON, VALUE_TYPE_OF, asksAboutAccommodation, norm, storedValue, yesNoOf } from '@jff/shared'
 import { CheckboxGroupEditor, ConsentTick } from './CheckboxGroupRow'
 import { offersGeneration } from './generationOffer'
+import { FACT_PICK, FACT_PICK_FAILED, FACT_PICK_NO_OPTIONS, FACT_PICK_NONE, FACT_PICK_TOO_MANY, FACT_PICK_UNCHECKED, basisShown, groupBasisShown, offersFactPick } from './factPick'
+import { factLabel } from './factLabels'
 import { SOURCE_BADGE, type Row } from './group'
 import { scoreResumeField } from './resumeTarget'
 import { OPTION_PICK, OPTION_PICK_FAILED } from './optionPick'
@@ -49,6 +51,13 @@ export const REASON_HINT: Record<string, string> = {
   'salary-check': 'Check the figure against this role before it goes on the page.',
   'missing-language:en': 'You have no English answer stored. This is your Portuguese one: translate it before you accept.',
   'missing-language:pt': 'You have no Portuguese answer stored. This is your English one: translate it before you accept.',
+  // Spec #146: the Fact pick's outcomes, kept on the row's Resolution.
+  [FACT_PICK]: 'The AI picked this from what you stored. Check what it rests on, then accept it or pick another.',
+  [FACT_PICK_NONE]: 'Nothing you stored supports one of these options. Pick one.',
+  [FACT_PICK_UNCHECKED]: 'The AI\'s pick could not be checked against what you stored. Pick one.',
+  [FACT_PICK_FAILED]: 'The AI pick failed. Pick one.',
+  [FACT_PICK_TOO_MANY]: 'Too many options to pick from.',
+  [FACT_PICK_NO_OPTIONS]: 'This dropdown showed no options to pick from.',
 }
 
 /**
@@ -68,6 +77,9 @@ const ENTERED_IN_EDITOR: ReadonlySet<ValueType> = new Set(['amount', 'per_langua
 function answersPerCountry(key: FieldKey, value: string): boolean {
   return key === 'workAuth' || key === 'sponsorshipNeeded' || (VALUE_TYPE_OF[key] === 'place' && yesNoOf(value) !== null)
 }
+
+/** Under a checkbox group's proposed Fact pick (ticket #154, ADR 0015): an Option left unticked claims nothing. */
+export const FACT_PICK_SET_NOTE = 'Only the options your stored facts support are ticked. Check the rest.'
 
 /** A Fill that found no matching Option on a row whose Options are known: the picker is right below. */
 export const NO_MATCH_PICK_HINT = 'None of the page\'s options matches this value. Pick one.'
@@ -110,11 +122,15 @@ export interface FieldRowProps {
   onEdit: (ref: string, value: string) => void
   onAccept: (ref: string) => void
   onGenerate: (ref: string) => void
+  /** Asks the Native host for a Fact pick (spec #146). */
+  onFactPick?: (ref: string) => void
   /** Puts the row's current value on the page WITHOUT accepting it as a mapping. */
   onFill: (ref: string) => void
   /** Stores the row's fact under its key. Only ever offered on a keyed row. */
   onSaveFact: (ref: string) => void
   generating: boolean
+  /** This row's Fact pick request is in flight. */
+  factPicking?: boolean
   filled: boolean
   /** Which of this row's page-writing actions is in flight, if any. */
   acting: 'accept' | 'fill' | 'save_fact' | null
@@ -180,6 +196,18 @@ export function DraftMissing({ missing }: { missing: string }) {
   )
 }
 
+/** One line of a Fact pick's Basis, in the words the spec gives each source. */
+export function basisLine(item: BasisItem): string {
+  switch (item.source) {
+    case 'resume': return `From your Resume: "${item.passage}"`
+    case 'about_me': return `From About me: "${item.passage}"`
+    case 'project_notes': return `From your Project notes: "${item.passage}"`
+    case 'profile': return `From your Profile: ${factLabel(item.key)}: ${item.value}`
+    case 'answer_bank': return `From your Answer bank: ${factLabel(item.key)}: ${item.value}`
+    case 'saved_answer': return `From a Saved answer: "${item.question}" ${item.answer}`
+  }
+}
+
 /** Hints that describe the answer, not ask for an action: they stay on a decided row. */
 const STANDING_NOTES: ReadonlySet<string> = new Set(['no-country-named', 'other-frame'])
 
@@ -233,7 +261,19 @@ export function FieldRow(p: FieldRowProps) {
   // A hint that asks for an action shows only while the row is still to be
   // decided; a standing note about the answer stays on a decided row.
   const decided = shownTier === 'auto'
+  // A Fact pick's Basis shows while the row's Value is the Option the AI
+  // picked, and its proposed line with it (spec #146). On a checkbox group
+  // each ticked Option the AI picked shows its own, under its tick box (#154).
+  const same = (a: string, b: string): boolean => norm(a) === norm(b)
+  const isGroup = field.kind === 'checkboxgroup'
+  const basis = isGroup ? [] : basisShown(resolution, value, same)
+  const groupBasis = isGroup ? groupBasisShown(resolution, value, field.options, same) : []
+  const setNote = isGroup && resolution.reason === FACT_PICK && resolution.tier === 'proposed'
+  // A Fact pick that named a gap says it in the Draft's missing line instead of its own.
+  const factGap = resolution.reason === FACT_PICK_NONE ? resolution.missing : undefined
   const hint = decided && !STANDING_NOTES.has(resolution.reason) ? undefined
+    : resolution.reason === FACT_PICK && basis.length === 0 && groupBasis.length === 0 ? undefined
+    : factGap !== undefined ? undefined
     : resolution.reason === 'no-matching-option' && field.options.length > 0
     ? NO_MATCH_PICK_HINT
     : REASON_HINT[resolution.reason]
@@ -285,6 +325,7 @@ export function FieldRow(p: FieldRowProps) {
       )}
 
       {p.missing !== undefined && <DraftMissing missing={p.missing} />}
+      {p.missing === undefined && factGap !== undefined && <DraftMissing missing={factGap} />}
       {claims.length > 0 && <DraftWarning claims={claims} />}
 
       {resolution.standsFor !== undefined && resolution.tier !== 'needs_input' && (
@@ -297,6 +338,14 @@ export function FieldRow(p: FieldRowProps) {
         <CheckboxGroupEditor
           options={field.options} value={value} labelledBy={`l-${ref}`}
           onChange={(v) => onEdit(ref, v)}
+          under={(option) => {
+            const items = groupBasis.find((b) => b.option === option)?.items ?? []
+            return items.length === 0 ? null : (
+              <ul data-jff-basis="1" data-jff-basis-option={option} className={`ml-5 space-y-0.5 text-[12px] ${MUTED}`}>
+                {items.map((item, i) => <li key={i} className="line-clamp-3">{basisLine(item)}</li>)}
+              </ul>
+            )
+          }}
         />
       )}
 
@@ -397,6 +446,12 @@ export function FieldRow(p: FieldRowProps) {
 
       {hint !== undefined && <p className={`mt-1 text-[12px] ${MUTED}`} data-jff-hint="1">{hint}</p>}
       {accommodationNote && <p className={`mt-1 text-[12px] ${MUTED}`} data-jff-hint="1">{ACCOMMODATION_HINT}</p>}
+      {setNote && <p className={`mt-1 text-[12px] ${MUTED}`} data-jff-set-note="1">{FACT_PICK_SET_NOTE}</p>}
+      {basis.length > 0 && (
+        <ul data-jff-basis="1" className={`mt-1 space-y-0.5 text-[12px] ${MUTED}`}>
+          {basis.map((item, i) => <li key={i} className="line-clamp-3">{basisLine(item)}</li>)}
+        </ul>
+      )}
 
       {editor !== 'file' && (
         <div className="mt-1.5 flex items-center gap-2">
@@ -426,6 +481,15 @@ export function FieldRow(p: FieldRowProps) {
               {p.foreign !== true && offersGeneration(row) && (
                 <button type="button" className={BTN} disabled={generating || locked || acting !== null} onClick={() => onGenerate(ref)}>
                   {generating ? 'Drafting…' : 'Generate with AI'}
+                </button>
+              )}
+              {p.foreign !== true && offersFactPick(row) && (
+                <button
+                  type="button" data-jff-fact-pick="1" className={BTN}
+                  disabled={p.factPicking === true || locked || acting !== null}
+                  onClick={() => p.onFactPick?.(ref)}
+                >
+                  {busyLabel(p.factPicking === true, 'Pick with AI', 'Picking…')}
                 </button>
               )}
               {/* Closes the spec's loop: generate, edit, then put it on the page.

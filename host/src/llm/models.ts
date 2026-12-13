@@ -4,6 +4,7 @@ export type LlmTask =
   | 'factsExtract'
   | 'mapping'
   | 'optionPick'
+  | 'factPick'
   | 'applyAddressPick'
   | 'applicationEmail'
   | 'applicationEmailCheck'
@@ -21,6 +22,9 @@ export const DEFAULT_MODELS: Readonly<Record<LlmTask, string>> = Object.freeze({
   factsExtract: 'claude-opus-5-5',
   mapping: 'claude-opus-5-5',
   optionPick: 'claude-opus-5-5',
+  // The Fact pick (spec #146): its own Task, so it can run on a stronger model
+  // than the Option pick. It runs on the structured-task runner.
+  factPick: 'claude-opus-5-5',
   applyAddressPick: 'claude-opus-5-5',
   applicationEmail: 'claude-opus-5-5',
   // The Application email's Draft check, on the Claude runner (handlers.ts).

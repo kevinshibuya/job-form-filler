@@ -36,6 +36,8 @@ export interface HostChild {
   releaseMapping(): void
   /** How many Option pick prompts the stand-in model has received. */
   picks(): number
+  /** How many Fact pick prompts the stand-in model has received. */
+  factPicks(): number
   /** With `fakeMail`: every email the fake Mail account driver sent. */
   sentMail(): FakeSentEmail[]
   /** With `fakeMail`: every network call the host process tried, all refused. */
@@ -61,6 +63,9 @@ export async function startHost(
     mode?: string; codexMode?: string; holdMapping?: boolean; pick?: string
     /** The Apply address pick answers the first address containing this. */
     address?: string
+    /** The Fact pick points at the first Option containing `option`, resting
+     *  on `passage` as a Resume passage; unset, it points at none. */
+    factPick?: { option: string; passage: string }
     /** Start the host from the test-only entry with the fake Mail account. */
     fakeMail?: boolean
   } = {},
@@ -69,6 +74,8 @@ export async function startHost(
   // The fake codex appends a line here for every Option pick it receives, and
   // answers the pick with the first Option containing `opts.pick`.
   const pickLog = join(home, 'picks.log')
+  // The same for every Fact pick prompt.
+  const factPickLog = join(home, 'fact-picks.log')
   // The fake codex polls for this file before it answers a Mapping call.
   const releaseFile = join(home, 'release-mapping')
   // The host reads config.json out of JFF_HOME; point claudePath at the fake CLI
@@ -79,13 +86,15 @@ export async function startHost(
     dbPath: join(home, 'db.sqlite'),
     // The structured tasks go to the CLI their model id belongs to
     // (routedRunner.ts), and every default is a Claude id now. The fake codex
-    // is the one that scripts these five (the Mapping hold, the rate limit, the
-    // Option pick and its log, the Apply address pick, the Draft check), so
-    // the suite routes them back to it through the user's own override.
+    // is the one that scripts these six (the Mapping hold, the rate limit, the
+    // Option pick and its log, the Fact pick and its log, the Apply address
+    // pick, the Draft check), so the suite routes them back to it through the
+    // user's own override.
     models: {
       factsExtract: STRUCTURED_ON_CODEX,
       mapping: STRUCTURED_ON_CODEX,
       optionPick: STRUCTURED_ON_CODEX,
+      factPick: STRUCTURED_ON_CODEX,
       applyAddressPick: STRUCTURED_ON_CODEX,
       reviewDraft: STRUCTURED_ON_CODEX,
     },
@@ -103,6 +112,8 @@ export async function startHost(
       JFF_FAKE_CODEX_PICK: opts.pick ?? '',
       JFF_FAKE_CODEX_PICK_LOG: pickLog,
       JFF_FAKE_CODEX_ADDRESS: opts.address ?? '',
+      JFF_FAKE_CODEX_FACT_PICK: opts.factPick === undefined ? '' : JSON.stringify(opts.factPick),
+      JFF_FAKE_CODEX_FACT_PICK_LOG: factPickLog,
     },
   })
 
@@ -142,7 +153,8 @@ export async function startHost(
     dbPath: join(home, 'db.sqlite'),
     stderr,
     releaseMapping() { writeFileSync(releaseFile, '') },
-    picks() { return existsSync(pickLog) ? readFileSync(pickLog, 'utf8').split('\n').filter((l) => l !== '').length : 0 },
+    picks() { return lines(pickLog).length },
+    factPicks() { return lines(factPickLog).length },
     sentMail() { return lines(join(home, FAKE_MAIL_SENT)).map((l) => JSON.parse(l) as FakeSentEmail) },
     networkCalls() { return lines(join(home, FAKE_MAIL_NET)) },
     request(req) {

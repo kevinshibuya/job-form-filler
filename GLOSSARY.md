@@ -80,7 +80,8 @@ _Avoid_: waterfall, confidence tier, matching
 
 **Needs input**:
 A Resolution outcome: the Field could not be answered from stored data and is
-left to the user. Generation is offered when its Control takes free text.
+left to the user. Generation is offered when its Control takes free text, and a
+Fact pick when it is a choice Control.
 _Avoid_: needs-input, unresolved, unknown
 
 **Skipped**:
@@ -145,8 +146,8 @@ company-specific.
 _Avoid_: answer, stored answer, Q&A, answer memory
 
 **Reusable**:
-A Saved answer that may be filled on any form, and that Generation reads as
-fact about the user when it drafts an answer to another question. The alternative tag,
+A Saved answer that may be filled on any form, and that Generation and a Fact
+pick read as fact about the user when they answer another question. The alternative tag,
 company-specific, marks a Saved answer that only serves as reference for a new
 Draft.
 _Avoid_: generic, global
@@ -156,13 +157,14 @@ Finding a Saved answer for a question the user has answered before.
 _Avoid_: lookup, reuse, memory
 
 **Project notes**:
-The user's own local writing about past projects, used as reference for Drafts.
+The user's own local writing about past projects, used as reference for Drafts
+and Fact picks.
 _Avoid_: notes, portfolio
 
 **About me**:
 Text the user writes about themselves for what no Known key holds, such as
-their availability or the tools they prefer. Generation reads it as fact about
-the user.
+their availability or the tools they prefer. Generation and a Fact pick read it
+as fact about the user.
 _Avoid_: bio, profile notes, notes
 
 **Generation**:
@@ -180,8 +182,9 @@ A Field that asks something true or false about the user that no Known key or
 Saved answer answers outright, such as the technologies they have used or past
 work at the Company. Its Draft is a short direct answer drawn from what is
 stored about the user, and it says what is missing when that does not cover the
-question. A question about accommodation needs is the exception: the user
-answers it, and Generation never does.
+question. On a choice Control it gets a Fact pick in place of a Draft. A
+question about accommodation needs is the exception: the user answers it, and
+neither Generation nor a Fact pick does.
 _Avoid_: factual question
 
 **Draft**:
@@ -194,6 +197,24 @@ _Avoid_: answer, generated answer, response
 A second reading of a Draft by AI before the user sees it. It flags what the
 Resume and Profile do not support; the Draft is still shown, with the warning.
 _Avoid_: review (the user's own act), validation
+
+**Option pick**:
+AI pointing at the one Option that says a stored Value the page words
+differently. It is proposed and never filled without the user accepting it.
+_Avoid_: model pick, AI choice
+
+**Fact pick**:
+AI pointing at the Options that what is stored about the user supports, on a
+choice Control whose Field no Known key and no Saved answer answers. It is
+proposed with its Basis, and where nothing stored supports a pick the row names
+what is missing.
+_Avoid_: AI answer, guess, Generation (which writes text)
+
+**Basis**:
+What a Fact pick rests on, shown beside it: passages quoted word for word from
+the Resume, About me or Project notes, and whole entries of the Profile, the
+Answer bank or the Saved answers, each with the name of its source.
+_Avoid_: evidence, reason, citation, justification
 
 **Review**:
 The user reading, editing and approving Drafts and proposed Values in the panel
@@ -212,8 +233,10 @@ _Avoid_: submit, autofill (the browser feature), apply
 AI states a fact about the user only when something stored supports it: the
 Profile, the Resume, the Answer bank, a Reusable Saved answer, About me or
 Project notes. For a Field a stored Value answers, it only picks which Value
-applies or which of the page's Options expresses it. In a Draft, it says what is
-missing where nothing stored covers the question. It never invents a fact.
+applies or which of the page's Options expresses it. In a Fact pick, it only
+points at Options those sources support and quotes the passages. In a Draft or
+a Fact pick, it says what is missing where nothing stored covers the question.
+It never invents a fact.
 _Avoid_: hallucination guard
 
 ### Applications

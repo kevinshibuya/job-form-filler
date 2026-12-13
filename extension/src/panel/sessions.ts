@@ -70,6 +70,13 @@ export interface Session {
   reuseOverrides: Record<string, 'reusable' | 'company_specific'>
   filledRefs: string[]
   generatedRefs: string[]
+  /** Refs of the Fact pick rows the AI answered for, or the tool found it
+   *  cannot ask (an empty read, too many Options), in this Session (ticket
+   *  #152). "Generate all remaining" neither counts nor runs them again. A
+   *  failed request leaves a row out of it. A record of its own: the drafted
+   *  rows in `generatedRefs` are what "Save answers" counts as generated.
+   *  Ref-keyed, so it goes with the page. Absent on a row stored before it. */
+  factPickTriedRefs: string[]
   /** ref → the sentences of that row's Draft the Draft check found unsupported
    *  by the user's own material. A ref is absent when its Draft has none. */
   draftWarnings: Record<string, string[]>
@@ -176,6 +183,7 @@ export function newSession(tabId: number, startUrl = ''): Session {
     reuseOverrides: {},
     filledRefs: [],
     generatedRefs: [],
+    factPickTriedRefs: [],
     draftWarnings: {},
     keylessGaps: {},
     unreachable: 0,
@@ -335,7 +343,7 @@ export function keptProseAnswers(s: Session): KeptProseAnswer[] {
  * implementation would be a second copy of the never-guess rules to keep in sync.
  *
  * Refs are meaningless across a re-enumeration (`fid` restarts at 0), so every
- * ref-keyed assertion dies with the page: `filledRefs`, `generatedRefs`,
+ * ref-keyed assertion dies with the page: `filledRefs`, `generatedRefs`, `factPickTriedRefs`,
  * `draftWarnings`, `snapshot`, `reuseOverrides`, `election`, `attachedUploads`, `resumeUploaded` and the old `edits`. What comes back
  * is derived from the label-keyed carry:
  *  - primary hit: `answers[answerKey(label)]`;
@@ -396,6 +404,7 @@ export function projectAnswers(
     resolutions: newResolutions,
     edits,
     generatedRefs,
+    factPickTriedRefs: [],
     draftWarnings: {},
     keylessGaps: {},
     filledRefs: [],
@@ -532,6 +541,8 @@ export function parseStoredSession(raw: unknown): Session | null {
     if (raw.waiting !== undefined && (!Array.isArray(raw.waiting) || !allStrings(raw.waiting))) return null
     if (raw.draftWarnings !== undefined && !isDraftWarnings(raw.draftWarnings)) return null
     if (raw.keylessGaps !== undefined && !isKeylessGaps(raw.keylessGaps)) return null
+    // A row stored before the record of tried Fact pick rows tried none (ticket #152).
+    if (raw.factPickTriedRefs !== undefined && (!Array.isArray(raw.factPickTriedRefs) || !allStrings(raw.factPickTriedRefs))) return null
     // A row stored before attached uploads were read has none (#37).
     if (raw.attachedUploads !== undefined && (!Array.isArray(raw.attachedUploads) || !allStrings(raw.attachedUploads))) return null
     // A row stored before the Resume upload was remembered has none (#49).
@@ -563,7 +574,7 @@ export function parseStoredSession(raw: unknown): Session | null {
     const applyAddress = (raw.applyAddress as string | null | undefined) ?? null
     return {
       ...(raw as unknown as Session),
-      waiting: raw.waiting ?? [], draftWarnings: raw.draftWarnings ?? {}, keylessGaps: raw.keylessGaps ?? {}, attachedUploads: raw.attachedUploads ?? [],
+      waiting: raw.waiting ?? [], factPickTriedRefs: raw.factPickTriedRefs ?? [], draftWarnings: raw.draftWarnings ?? {}, keylessGaps: raw.keylessGaps ?? {}, attachedUploads: raw.attachedUploads ?? [],
       resumeUploaded: raw.resumeUploaded ?? false,
       ats: isAtsOrGeneric(raw.ats) ? raw.ats : 'generic',
       jobTextSource: (raw.jobTextSource as JobTextSource | null | undefined) ?? null,

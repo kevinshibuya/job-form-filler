@@ -1,6 +1,6 @@
 import type Database from 'better-sqlite3'
 import {
-  ABOUT_ME_MAX, FACT_MAX_CHARS, HostRequestSchema, isFieldKey, isProfileKey, normalizeFactValue, toStoredText,
+  ABOUT_ME_MAX, FACT_MAX_CHARS, FACT_PICK_MAX_OPTIONS, HostRequestSchema, asksAboutAccommodation, isFieldKey, isProfileKey, normalizeFactValue, toStoredText,
   type FieldKey, type HostErrorKind, type HostRequest, type HostResponse, type ResolveParams, type SelfCheck,
 } from '@jff/shared'
 import { saveCapture } from './capture.js'
@@ -20,6 +20,7 @@ import { reviewDraft } from './llm/reviewDraft.js'
 import { claimsInDraft } from './llm/draftCheck.js'
 import { runFactsExtract } from './llm/factsExtract.js'
 import { runOptionPick } from './llm/optionPick.js'
+import { runFactPick } from './llm/factPick.js'
 import { runApplyAddressPick } from './llm/applyAddressPick.js'
 import { draftApplicationEmail } from './llm/applicationEmail.js'
 import { postingLanguage } from './postingLanguage.js'
@@ -255,6 +256,36 @@ async function compute(deps: HandlerDeps, req: HostRequest): Promise<HostRespons
         const { label, value, options } = req.params
         const position = await runOptionPick(deps.codex, { label, value, options }, { model: deps.models.optionPick, timeoutMs: 120_000 })
         return ok(req.requestId, { position })
+      }
+
+      // The Fact pick (spec #146, ADR 0015). The request carries the page's
+      // question and Options and the Resume text; the host loads the other
+      // sources itself, as it does for `generate`, and checks every passage
+      // against what it sent. A request it refuses reaches no model.
+      case 'fact.pick': {
+        const { label, description, options, multiple, cvText } = req.params
+        if (options.length === 0 || options.length > FACT_PICK_MAX_OPTIONS) {
+          return fail(req.requestId, 'bad_request', `a Fact pick takes 1 to ${FACT_PICK_MAX_OPTIONS} Options; this one has ${options.length}`)
+        }
+        if (asksAboutAccommodation(label)) {
+          return fail(req.requestId, 'bad_request', 'a question about accommodation needs is the user\'s to answer')
+        }
+        const model = deps.models.factPick
+        const out = await runFactPick(deps.codex, {
+          label,
+          description: description ?? null,
+          options,
+          multiple,
+          profile: getProfile(db),
+          answerBank: getAnswerBank(db),
+          cvText: cvText ?? null,
+          projectNotes: readProjectNotes(deps.config.projectsPaths),
+          aboutMe: getAboutMe(db),
+          // generate.ts leaves out an accommodation question and holds the block to its cap.
+          // Each pair keeps its store id, so a pick may rest on it whole (#148).
+          savedAnswers: listReusableAnswersNewestFirst(db).map((r) => ({ id: r.id, question: r.questionRaw, answer: r.answer })),
+        }, { model, timeoutMs: 240_000 })
+        return ok(req.requestId, { ...out, model })
       }
 
       // The Apply address pick (spec #66, ADR 0008). Only what the request

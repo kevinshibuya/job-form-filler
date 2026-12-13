@@ -97,8 +97,10 @@ describe('rows still being matched say so', () => {
     await waitFor(() => { expect(status()).toBe('done') })
     expect(statusText()).toBe('✓ 2 filled, 0 already on page, 1 proposed, 4 need input')
     expect(statusText()).not.toMatch(/still being matched/)
-    // The landed text row now counts beside the first step's; the tick-box rows never do.
-    expect(generateAllText()).toBe('Generate all remaining (2)')
+    // The landed text row now counts beside the first step's, and the checkbox
+    // group with them, as it offers the Fact pick (ticket #154); the Consent
+    // checkbox never does.
+    expect(generateAllText()).toBe('Generate all remaining (3)')
     expect(buttonsOf('Salary expectation').find((b) => b.textContent === 'Accept')!.disabled).toBe(false)
   })
 

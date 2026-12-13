@@ -1,0 +1,57 @@
+<!doctype html>
+<html>
+  <head><meta charset="utf-8"><title>Fact pick fixture</title></head>
+  <body>
+    <!--
+      Hand-written for the browser smoke of the Fact pick (spec #146): two
+      questions about the applicant that no Known key and no Saved answer
+      answers, so each row is Needs input and offers "Pick with AI". Ticket
+      #150's is a yes/no radio group. Ticket #151's is a dropdown that builds
+      its Options only when it is opened, so a Scan sees none; it counts its
+      openings in data-opens. No captcha markup, so the Scan's outcome is
+      `done`. autocomplete="off" keeps the browser from restoring a selected
+      Option.
+    -->
+    <h1>Apply: Backend Engineer</h1>
+    <form id="fact_pick_app" autocomplete="off">
+      <fieldset id="typescript">
+        <legend>Have you worked with TypeScript in production?</legend>
+        <label><input type="radio" name="typescript" id="typescript_yes" value="yes" autocomplete="off"> Yes</label>
+        <label><input type="radio" name="typescript" id="typescript_no" value="no" autocomplete="off"> No</label>
+      </fieldset>
+      <div>
+        <label for="backend">Which of these best describes your backend work?</label>
+        <input id="backend" role="combobox" aria-haspopup="listbox" aria-expanded="false" autocomplete="off" data-opens="0">
+      </div>
+      <button type="submit" id="submit_fact_pick">Submit application</button>
+    </form>
+    <script>
+      const input = document.getElementById('backend')
+      function close() {
+        document.getElementById('backend-menu')?.remove()
+        input.removeAttribute('aria-controls')
+        input.setAttribute('aria-expanded', 'false')
+      }
+      // The Options exist only while the menu is open, as on a dropdown that
+      // loads them on open.
+      input.addEventListener('click', () => {
+        if (document.getElementById('backend-menu') !== null) return
+        input.dataset.opens = String(Number(input.dataset.opens) + 1)
+        const menu = document.createElement('ul')
+        menu.id = 'backend-menu'
+        menu.setAttribute('role', 'listbox')
+        for (const text of ['Mostly Python', 'Mostly TypeScript', 'Mostly Go']) {
+          const option = document.createElement('li')
+          option.setAttribute('role', 'option')
+          option.textContent = text
+          option.addEventListener('click', () => { input.value = text; close() })
+          menu.appendChild(option)
+        }
+        document.body.appendChild(menu)
+        input.setAttribute('aria-controls', 'backend-menu')
+        input.setAttribute('aria-expanded', 'true')
+      })
+      input.addEventListener('keydown', (e) => { if (e.key === 'Escape') close() })
+    </script>
+  </body>
+</html>

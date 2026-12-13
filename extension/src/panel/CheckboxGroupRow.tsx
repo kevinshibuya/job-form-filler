@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { norm, optionSetLabels, optionSetValue } from '@jff/shared'
 
 /**
@@ -20,6 +21,8 @@ export function CheckboxGroupEditor(p: {
   value: string
   labelledBy: string
   onChange: (value: string) => void
+  /** What the row shows under an Option's tick box: a Fact pick's Basis for it (ticket #154). */
+  under?: (option: string) => ReactNode
 }) {
   const chosen = chosenOf(p.value)
   const toggle = (option: string): void => {
@@ -31,10 +34,13 @@ export function CheckboxGroupEditor(p: {
   return (
     <div className="mt-1.5 grid gap-0.5" role="group" aria-labelledby={p.labelledBy} data-jff-editor="checkboxes">
       {p.options.map((option, i) => (
-        <label key={`${i}:${option}`} className="flex items-center gap-1.5">
-          <input type="checkbox" checked={chosen.has(norm(option))} onChange={() => toggle(option)} />
-          <span>{option}</span>
-        </label>
+        <div key={`${i}:${option}`}>
+          <label className="flex items-center gap-1.5">
+            <input type="checkbox" checked={chosen.has(norm(option))} onChange={() => toggle(option)} />
+            <span>{option}</span>
+          </label>
+          {p.under?.(option)}
+        </div>
       ))}
     </div>
   )

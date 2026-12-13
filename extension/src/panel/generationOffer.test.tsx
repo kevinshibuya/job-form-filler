@@ -102,6 +102,10 @@ const hintIn = (label: string) => rowOf(label)?.querySelector('[data-jff-hint]')
 
 /** Every text question but the accommodation one, in page order. */
 const DRAFTABLE = [WHY, PROJECT, VERSIONS, ONSITE]
+/** The choice rows that offer "Pick with AI", which "Generate all remaining" counts too (ticket #152),
+ *  a checkbox group among them (ticket #154). */
+const FACT_PICKABLE = [TEAM, STYLE, SQL, LANGS]
+const COUNTED = DRAFTABLE.length + FACT_PICKABLE.length
 
 describe('Generation is offered on every unanswered text question', () => {
   it('shows Generate with AI on a Prose Field on a text area or a text box', async () => {
@@ -145,13 +149,14 @@ describe('Generation is offered on every unanswered text question', () => {
     expect(document.body.textContent).not.toContain('A question about you. Answer it yourself.')
   })
 
-  it('counts and drafts exactly the rows that offer Generation with Generate all remaining', async () => {
+  it('drafts exactly the rows that offer Generation with Generate all remaining, and asks a Fact pick for the choice rows', async () => {
     await mountMapped()
-    expect(generateAll()?.textContent).toBe(`Generate all remaining (${DRAFTABLE.length})`)
+    expect(generateAll()?.textContent).toBe(`Generate all remaining (${COUNTED})`)
     fireEvent.click(generateAll()!)
     await waitFor(() => { expect(generated).toHaveLength(DRAFTABLE.length) })
     await waitFor(() => { expect(generateAll()).toBeNull() })
     expect([...generated].sort()).toEqual([...DRAFTABLE].sort())
+    expect(host.factPicks.map((p) => p.label)).toEqual(FACT_PICKABLE)
     expect(generated).not.toContain(ACCOMMODATION)
     expect((screen.getByLabelText(WHY) as HTMLTextAreaElement).value).toBe(`Draft for: ${WHY}`)
     expect((screen.getByLabelText(VERSIONS) as HTMLInputElement).value).toBe(`Draft for: ${VERSIONS}`)
@@ -160,7 +165,7 @@ describe('Generation is offered on every unanswered text question', () => {
   it('stops counting a row the user has answered', async () => {
     await mountMapped()
     fireEvent.change(screen.getByLabelText(PROJECT), { target: { value: 'The analytical engine notes.' } })
-    expect(generateAll()?.textContent).toBe(`Generate all remaining (${DRAFTABLE.length - 1})`)
+    expect(generateAll()?.textContent).toBe(`Generate all remaining (${COUNTED - 1})`)
   })
 
   it('keeps every text question draftable when Mapping fails, except the accommodation question', async () => {
@@ -173,7 +178,7 @@ describe('Generation is offered on every unanswered text question', () => {
     for (const label of draftable) expect(generateIn(label), label).not.toBeNull()
     expect(generateIn(ACCOMMODATION)).toBeNull()
     expect(hintIn(ACCOMMODATION)).toBe(ACCOMMODATION_HINT)
-    expect(generateAll()?.textContent).toBe(`Generate all remaining (${draftable.length})`)
+    expect(generateAll()?.textContent).toBe(`Generate all remaining (${draftable.length + FACT_PICKABLE.length})`)
   })
 
   it('withholds Generation from an accommodation question the Mapping reply left out', async () => {
@@ -182,7 +187,7 @@ describe('Generation is offered on every unanswered text question', () => {
     expect(rowOf(ACCOMMODATION)?.getAttribute('data-jff-tier')).toBe('needs_input')
     expect(generateIn(ACCOMMODATION)).toBeNull()
     expect(hintIn(ACCOMMODATION)).toBe(ACCOMMODATION_HINT)
-    expect(generateAll()?.textContent).toBe(`Generate all remaining (${DRAFTABLE.length})`)
+    expect(generateAll()?.textContent).toBe(`Generate all remaining (${COUNTED})`)
   })
 
   it('keeps an answer typed into a Personal-fact row as a Saved answer on save', async () => {

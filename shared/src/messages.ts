@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { CityPartsSchema, EnumFieldSchema, FieldClassSchema, FieldHandleSchema, PhonePartsSchema, ResolutionSchema } from './field.js'
+import { BasisItemSchema, CityPartsSchema, EnumFieldSchema, FieldClassSchema, FieldHandleSchema, PhonePartsSchema, ResolutionSchema } from './field.js'
 import { FIELD_KEYS } from './keys.js'
 import { CaptureSaveParamsSchema } from './capture.js'
 
@@ -69,6 +69,45 @@ export const OptionPickResultSchema = z.object({
   position: z.number().int().nonnegative().nullable(),
 })
 export type OptionPickResult = z.infer<typeof OptionPickResultSchema>
+
+/** The most Options a prompt carries for one Field (spec #146). A Fact pick
+ *  over more is refused, by the Native host and before it by the Side panel,
+ *  and never sent cut. */
+export const FACT_PICK_MAX_OPTIONS = 40
+
+/**
+ * `fact.pick` (spec #146, ADR 0015): the question of a choice Control, its
+ * help text when it has one, its Options, whether it takes a set, and the
+ * Resume text, left out when there is no Resume. The Native host loads every
+ * other source itself. Strict: the request carries no Job posting text, and
+ * one that does is refused.
+ */
+export const FactPickParamsSchema = z.object({
+  label: z.string(),
+  description: z.string().optional(),
+  options: z.array(z.string()).min(1).max(FACT_PICK_MAX_OPTIONS),
+  multiple: z.boolean(),
+  cvText: z.string().optional(),
+}).strict()
+export type FactPickParams = z.infer<typeof FactPickParamsSchema>
+
+/**
+ * The reply to `fact.pick`. `picked` holds positions (from 0) among the
+ * Options the request carried, each with its Basis; `none` is no pick, with
+ * the gap as one line when the model named one; `unchecked` is a pick whose
+ * Basis failed the host's check. Every outcome names the model. No field holds
+ * answer text (ADR 0006, ADR 0015).
+ */
+export const FactPickResultSchema = z.discriminatedUnion('outcome', [
+  z.object({
+    outcome: z.literal('picked'),
+    picks: z.array(z.object({ position: z.number().int().nonnegative(), basis: z.array(BasisItemSchema) })),
+    model: z.string(),
+  }),
+  z.object({ outcome: z.literal('none'), missing: z.string().optional(), model: z.string() }),
+  z.object({ outcome: z.literal('unchecked'), model: z.string() }),
+])
+export type FactPickResult = z.infer<typeof FactPickResultSchema>
 
 /**
  * `wording.learn` (ticket #35): the user accepted, or picked after a miss, the
@@ -508,6 +547,9 @@ export const HostRequestSchema = z.discriminatedUnion('method', [
   // label, the stored Value it was meant to fill, and the Options the Fill
   // read. Nothing else from the Profile travels with it.
   z.object({ requestId: z.string().min(1), method: z.literal('option.pick'), params: OptionPickParamsSchema }),
+  // The Fact pick (spec #146, ADR 0015), on the user's click: the Options of
+  // a choice Control and the Resume text. The host loads the other sources.
+  z.object({ requestId: z.string().min(1), method: z.literal('fact.pick'), params: FactPickParamsSchema }),
   // A Learned wording: an Option the user accepted for a keyed Field.
   z.object({ requestId: z.string().min(1), method: z.literal('wording.learn'), params: LearnWordingParamsSchema }),
   // The Apply address pick (spec #66, ADR 0008): the page's candidates and

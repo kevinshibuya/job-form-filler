@@ -138,6 +138,26 @@ export const CityPartsSchema = z.object({
 })
 export type CityParts = z.infer<typeof CityPartsSchema>
 
+/** The free-text sources a passage is quoted from. */
+export const PASSAGE_SOURCES = ['resume', 'about_me', 'project_notes'] as const
+
+/**
+ * One thing a Fact pick rests on. A passage was checked by the Native host
+ * against the source it names, as that source was sent. An entry's Value, and
+ * a Saved answer's question and answer, come from the host's store, never from
+ * the model; a Profile or Answer bank entry carries its Known key, and the
+ * Side panel shows the label the Profile editor shows for it.
+ */
+export const BasisItemSchema = z.discriminatedUnion('source', [
+  z.object({ source: z.literal('resume'), passage: z.string() }),
+  z.object({ source: z.literal('about_me'), passage: z.string() }),
+  z.object({ source: z.literal('project_notes'), passage: z.string() }),
+  z.object({ source: z.literal('profile'), key: z.string(), value: z.string() }),
+  z.object({ source: z.literal('answer_bank'), key: z.string(), value: z.string() }),
+  z.object({ source: z.literal('saved_answer'), question: z.string(), answer: z.string() }),
+])
+export type BasisItem = z.infer<typeof BasisItemSchema>
+
 export const ResolutionSchema = z.object({
   handle: FieldHandleSchema,
   tier: ResolutionTierSchema,
@@ -191,5 +211,16 @@ export const ResolutionSchema = z.object({
    * read and makes no model call.
    */
   identifiedValue: z.string().min(1).optional(),
+  /**
+   * On a row a Fact pick answered (spec #146): what each picked Option rests
+   * on, by the Option's wording, as the Native host wrote it. Kept while the
+   * Session keeps the row, and never stored. Absent everywhere else.
+   */
+  basis: z.array(z.object({ option: z.string(), items: z.array(BasisItemSchema) })).optional(),
+  /**
+   * On a Needs input row a Fact pick found no Option for: the gap the model
+   * named, in one line. Absent when it named none, and everywhere else.
+   */
+  missing: z.string().optional(),
 })
 export type Resolution = z.infer<typeof ResolutionSchema>

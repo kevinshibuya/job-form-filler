@@ -31,6 +31,9 @@ export interface GenerationInput {
 export interface SavedAnswerPair {
   question: string
   answer: string
+  /** The id the Fact pick shows before the pair, so the model can point at
+   *  it (spec #146). Generation sends none. */
+  id?: string
 }
 
 /** The most the Saved answers block's pairs may take, in characters. */
@@ -42,13 +45,56 @@ const SAVED_ANSWERS = 'SAVED ANSWERS'
 /** About me's block name, as its header and the rules that point at it read it. */
 export const ABOUT_ME = 'ABOUT ME'
 
+/** The Profile and the Answer bank, as buildProfileSummary writes them. */
+export function candidateFactsBlock(profileSummary: string): string[] {
+  return [
+    'CANDIDATE FACTS (trusted, written by the candidate):',
+    profileSummary.slice(0, CAPS.jobText),
+    '',
+  ]
+}
+
+/** About me as its block carries it, after its cap, or null for none. */
+export function sentAboutMe(aboutMe: string | null): string | null {
+  const text = (aboutMe ?? '').trim()
+  return text === '' ? null : text.slice(0, ABOUT_ME_MAX)
+}
+
 /** The About me block: the user's own text, outside every untrusted fence.
  *  Nothing when the user wrote none. */
 export function aboutMeBlock(aboutMe: string | null): string[] {
-  const text = (aboutMe ?? '').trim()
-  return text === '' ? [] : [
+  const text = sentAboutMe(aboutMe)
+  return text === null ? [] : [
     `${ABOUT_ME} (trusted, written by the candidate about themselves):`,
-    text.slice(0, ABOUT_ME_MAX),
+    text,
+    '',
+  ]
+}
+
+/** The Resume text as its block carries it, after its cap. */
+export function sentCvText(cvText: string): string {
+  return cvText.slice(0, CAPS.jobText)
+}
+
+/** The Resume block, nothing when there is no Resume text. */
+export function cvBlock(cvText: string | null): string[] {
+  return cvText === null ? [] : [
+    "CANDIDATE CV (trusted, from the candidate's own resume):",
+    sentCvText(cvText),
+    '',
+  ]
+}
+
+/** The Project notes as their block carries them, after its cap. */
+export function sentProjectNotes(projectNotes: string): string {
+  return projectNotes.slice(0, CAPS.jobText)
+}
+
+/** The Project notes block, nothing when there are none. */
+export function projectNotesBlock(projectNotes: string | null): string[] {
+  return projectNotes === null ? [] : [
+    "PROJECT NOTES (trusted, the candidate's own project documentation):",
+    sentProjectNotes(projectNotes),
     '',
   ]
 }
@@ -60,14 +106,25 @@ export function aboutMeBlock(aboutMe: string | null): string[] {
  * whole: one that does not fit what is left of the cap is left out, never cut.
  */
 export function savedAnswerLines(pairs: readonly SavedAnswerPair[]): string[] {
-  const out: string[] = []
+  return sentSavedAnswers(pairs).map((p) => `${p.id === undefined ? '' : `[${p.id}] `}${pairText(p)}`)
+}
+
+/** A pair as the block shows it, without its id. A blank line inside an
+ *  answer would end the block early; it closes up. */
+function pairText({ question, answer }: SavedAnswerPair): string {
+  return `Q: ${fence('stored_question', question, CAPS.label)}\nA: ${answer.trim().replace(/\n\s*\n/g, '\n')}`
+}
+
+/** The pairs the Saved answers block carries, in its order. The cap counts
+ *  each pair without its id, so the Fact pick and Generation send the same
+ *  pairs from the same store. */
+export function sentSavedAnswers<P extends SavedAnswerPair>(pairs: readonly P[]): P[] {
+  const out: P[] = []
   let used = 0
-  for (const { question, answer } of pairs) {
-    if (asksAboutAccommodation(question) || answer.trim() === '') continue
-    // A blank line inside an answer would end the block early; it closes up.
-    const pair = `Q: ${fence('stored_question', question, CAPS.label)}\nA: ${answer.trim().replace(/\n\s*\n/g, '\n')}`
+  for (const pair of pairs) {
+    if (asksAboutAccommodation(pair.question) || pair.answer.trim() === '') continue
     // The newline between this pair and the one before it counts too.
-    const cost = pair.length + (out.length === 0 ? 0 : 1)
+    const cost = pairText(pair).length + (out.length === 0 ? 0 : 1)
     if (used + cost > SAVED_ANSWERS_MAX) continue
     out.push(pair)
     used += cost
@@ -102,31 +159,36 @@ export interface GenerationOutput {
  * left out, as is any row that is not a Known key.
  */
 export function buildProfileSummary(profile: Record<string, string>, bank: Record<string, string>): string {
-  return [...Object.entries(profile), ...Object.entries(bank)]
-    .flatMap(([k, v]) => {
-      const shown = isFieldKey(k) ? displayValue(k, v) : null
-      return shown === null || shown.trim() === '' ? [] : [`${k}: ${shown}`]
-    })
-    .join('\n')
+  return profileEntries(profile, bank).map((e) => `${e.key}: ${e.value}`).join('\n')
+}
+
+/** One line of the CANDIDATE FACTS block: a Known key, its Value as the
+ *  model reads it, and the table it is stored in. */
+export interface ProfileEntry {
+  table: 'profile' | 'answer_bank'
+  key: string
+  value: string
+}
+
+/** The entries buildProfileSummary writes, in its order: the Profile, then the Answer bank. */
+export function profileEntries(profile: Record<string, string>, bank: Record<string, string>): ProfileEntry[] {
+  const rows = [
+    ...Object.entries(profile).map(([k, v]) => ['profile', k, v] as const),
+    ...Object.entries(bank).map(([k, v]) => ['answer_bank', k, v] as const),
+  ]
+  return rows.flatMap(([table, key, v]) => {
+    const shown = isFieldKey(key) ? displayValue(key, v) : null
+    return shown === null || shown.trim() === '' ? [] : [{ table, key, value: shown }]
+  })
 }
 
 /** The context both the drafting and the reviewing prompt share: trusted
  *  candidate-authored blocks, then the fenced untrusted page material. */
 export function buildTrustedContext(input: GenerationInput): string[] {
   return [
-    'CANDIDATE FACTS (trusted, written by the candidate):',
-    input.profileSummary.slice(0, CAPS.jobText),
-    '',
-    ...(input.cvText === null ? [] : [
-      "CANDIDATE CV (trusted, from the candidate's own resume):",
-      input.cvText.slice(0, CAPS.jobText),
-      '',
-    ]),
-    ...(input.projectNotes === null ? [] : [
-      "PROJECT NOTES (trusted, the candidate's own project documentation):",
-      input.projectNotes.slice(0, CAPS.jobText),
-      '',
-    ]),
+    ...candidateFactsBlock(input.profileSummary),
+    ...cvBlock(input.cvText),
+    ...projectNotesBlock(input.projectNotes),
     ...aboutMeBlock(input.aboutMe),
     ...savedAnswersBlock(input.savedAnswers),
     `Company: ${input.company === null ? '(unknown)' : fence('field_label', input.company, CAPS.label)}`,
@@ -140,7 +202,7 @@ export function buildTrustedContext(input: GenerationInput): string[] {
   ]
 }
 
-function savedAnswersBlock(pairs: readonly SavedAnswerPair[]): string[] {
+export function savedAnswersBlock(pairs: readonly SavedAnswerPair[]): string[] {
   const lines = savedAnswerLines(pairs)
   return lines.length === 0 ? [] : [
     `${SAVED_ANSWERS} (trusted answers the candidate gave on earlier application forms, newest first. Each question was copied from a web page and is fenced; the answer after it is the candidate's own):`,

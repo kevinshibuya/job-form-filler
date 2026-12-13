@@ -4,6 +4,7 @@ import { AboutMeSchema, AppliedTextsSchema, base64ByteLength, CapturedPageSchema
 import { BANNER_BASE, BANNER_BAD, SelfCheckBanner } from './Banner'
 import { FieldRow, WaitingRow } from './FieldRow'
 import { offersGeneration } from './generationOffer'
+import { landFactPick, offersFactPick, readOf, requestFactPick, takesSet, type FactPickOutcome, type FactPickRequest, type FieldRead } from './factPick'
 import { buildRows, refOf, type Row } from './group'
 import { captureFrame, captureRequest, heldValues } from './capture'
 import { createHostPort, ERROR_COPY, hostErrorText, type HostPort } from './port'
@@ -272,7 +273,7 @@ const doneOutcome = (filled: number, settled: Resolution[]): ScanUiState => ({ k
  *  startUrl, site — is deliberately kept (S4/S5). */
 const clearScanResults = (s: Session): Session => ({
   ...s,
-  fields: [], resolutions: [], waiting: [], election: null, attachedUploads: [], resumeUploaded: false, ats: 'generic', edits: {}, filledRefs: [], generatedRefs: [], draftWarnings: {}, keylessGaps: {},
+  fields: [], resolutions: [], waiting: [], election: null, attachedUploads: [], resumeUploaded: false, ats: 'generic', edits: {}, filledRefs: [], generatedRefs: [], factPickTriedRefs: [], draftWarnings: {}, keylessGaps: {},
   snapshot: {}, reuseOverrides: {}, unreachable: 0, activeCaptcha: false, frameReports: [],
   lastOutcome: null, appliedHit: null,
 })
@@ -368,6 +369,8 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
   // B3: one entry per in-flight generate — concurrent row generates are
   // independent host requests, and completing one must not touch the others.
   const [generatingRefs, setGeneratingRefs] = useState<ReadonlySet<string>>(new Set())
+  // One entry per row whose Fact pick request is in flight (spec #146).
+  const [factPickingRefs, setFactPickingRefs] = useState<ReadonlySet<string>>(new Set())
   const [generateAll, setGenerateAll] = useState<{ done: number; total: number } | null>(null)
   const [addressPick, setAddressPick] = useState<AddressPickUi | null>(null)
   const [emailDraftUi, setEmailDraftUi] = useState<EmailDraftUi | null>(null)
@@ -614,6 +617,7 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
   const resolutions = session?.resolutions ?? []
   const edits = session?.edits ?? {}
   const generatedRefs = session?.generatedRefs ?? []
+  const factPickTriedRefs = session?.factPickTriedRefs ?? []
   const draftWarnings = session?.draftWarnings ?? {}
   // Ticket #103: ref → the Draft that came with a gap, and the gap.
   const gaps = session == null ? {} : draftGaps(session)
@@ -1468,6 +1472,39 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
     }
   }
 
+  /** A Fact pick's outcome onto its row, and the status line's counts with it. */
+  const landFactPickOn = async (sc: { target: number; gen: number }, req: FactPickRequest, outcome: FactPickOutcome): Promise<void> => {
+    const recounted: { outcome: ScanUiState | null } = { outcome: null }
+    await applyToSession(sc.target, sc.gen, (s) => {
+      const next = landFactPick(s, req, outcome)
+      if (next === s || s.lastOutcome === null) return next
+      recounted.outcome = withRowCounts(s.lastOutcome, next.resolutions)
+      return { ...next, lastOutcome: recounted.outcome }
+    })
+    const shown = recounted.outcome
+    if (shown !== null && inScope(sc)) {
+      lastOutcomeRef.current = shown
+      setScanStatus((st) => (st !== null && st.kind === 'action_failed' ? st : shown))
+    }
+  }
+
+  /**
+   * Read one Field's Options on the page (ticket #34's Fill entry with no
+   * Value): a dropdown is opened, read and closed, and nothing is committed.
+   * THROWS when the relay or the frame refused the message, or the report
+   * does not mention the Field.
+   */
+  const readField = async (target: number, row: Row): Promise<FieldRead> => {
+    const { replies } = await sendToTab(target, row.field.frameId, {
+      type: 'JFF_FILL', epoch: row.field.epoch, fills: [{ handle: row.resolution.handle }],
+    })
+    const p = replies[0]?.payload as { ok?: boolean; error?: string; fill?: FillReport } | undefined
+    if (p?.ok !== true) throw new Error(p?.error ?? 'the page rejected the read')
+    const read = p.fill === undefined ? null : readOf(p.fill, row.resolution.handle)
+    if (read === null) throw new Error('read unreported')
+    return read
+  }
+
   /** The Options a Fill read on a hit join the Field as well. */
   const readOn = (s: Session, row: Row, hit: Extract<PageFill, { ok: true }>): EnumField[] =>
     withReadOptions(s.fields, { filled: [{ handle: row.resolution.handle, options: hit.options }], failed: [] })
@@ -1666,16 +1703,72 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
 
   const onGenerate = async (ref: string): Promise<void> => { await generateOne(ref) }
 
+  /**
+   * One Fact pick for one row (spec #146), on the user's click: the question,
+   * its help text, the Options the row knows and the Resume text go to the
+   * Native host, and the outcome lands on the row under the Option pick's
+   * guards. A dropdown whose Options are not known yet is read first, and the
+   * Options the read reports join the Field as a Fill miss's do (ticket #151).
+   * An empty read, a failed read and a list over the limit make no request.
+   * A host error raises the banner a failed Draft raises. Returns what
+   * generateOne returns, so "Generate all remaining" dispatches on either.
+   */
+  const factPickOne = async (ref: string): Promise<'ok' | 'skipped' | 'aborted' | HostErrorKind> => {
+    const row = main.find((r) => r.ref === ref && offersFactPick(r))  // foreign rows never pick
+    const sc = scopeNow()
+    if (row === undefined || sc === null || factPickingRefs.has(ref)) return 'skipped'
+    const description = row.field.description
+    const req: FactPickRequest = {
+      handle: row.resolution.handle,
+      label: row.field.label ?? '',
+      ...(description === undefined || description.trim() === '' ? {} : { description }),
+      options: row.field.options,
+      multiple: takesSet(row.field.kind),
+      ...(cvText === null ? {} : { cvText }),
+      editAtClick: edits[ref],
+    }
+    setFactPickingRefs((s) => new Set(s).add(ref))
+    try {
+      if (req.options.length === 0) {
+        let read: FieldRead
+        try {
+          read = await readField(sc.target, row)
+        } catch (e) {
+          if (inScope(sc)) setScanStatus({ kind: 'action_failed', reason: `Pick with AI failed: ${e instanceof Error ? e.message : String(e)}` })
+          return 'skipped'
+        }
+        if (!alive(sc)) return 'aborted'
+        if (!read.ok) { await landFactPickOn(sc, req, { kind: 'read_failed', reason: read.reason }); return 'ok' }
+        if (read.options.length === 0) { await landFactPickOn(sc, req, { kind: 'no_options' }); return 'ok' }
+        await applyToSession(sc.target, sc.gen, (s) => ({
+          ...s, fields: withReadOptions(s.fields, { filled: [], failed: [{ handle: row.resolution.handle, options: read.options }] }),
+        }))
+        req.options = read.options
+      }
+      const outcome = await requestFactPick(portRef.current, req)
+      if (!alive(sc)) return 'aborted'
+      if (outcome.kind === 'failed' && outcome.error !== undefined) setHostError(hostErrorText(outcome.error))
+      await landFactPickOn(sc, req, outcome)
+      return outcome.kind === 'failed' && outcome.error !== undefined ? outcome.error.kind : 'ok'
+    } finally {
+      setFactPickingRefs((s) => { const next = new Set(s); next.delete(ref); return next })
+    }
+  }
+
+  const onFactPick = (ref: string): void => { void factPickOne(ref).catch(swallow) }
+
   /** B4 eligibility: needs-input, labelled, nothing drafted/edited yet, not
-   *  currently generating. Foreign rows are structurally absent from `main`. */
-  const generateEligible = main.filter((r) =>
-    // The same rows the per-row Generate button shows on (offersGeneration):
-    // never an accommodation question, a keyed Field or a choice Control.
-    offersGeneration(r)
-    && (r.field.label ?? '').trim() !== ''
-    && (edits[r.ref] ?? '').trim() === ''
-    && !generatedRefs.includes(r.ref)
-    && !generatingRefs.has(r.ref))
+   *  currently generating. Foreign rows are structurally absent from `main`.
+   *  A row offers Generation or the Fact pick (ticket #152), the same rows
+   *  their own buttons show on: never an accommodation question, a keyed
+   *  Field, a Consent checkbox or a Skipped Field. A Fact pick row counts
+   *  until it is tried in this Session, by its own button or by a run. */
+  const generateEligible = main.flatMap((r): { ref: string; task: 'draft' | 'fact_pick' }[] => {
+    if ((r.field.label ?? '').trim() === '' || (edits[r.ref] ?? '').trim() !== '') return []
+    if (offersGeneration(r)) return generatedRefs.includes(r.ref) || generatingRefs.has(r.ref) ? [] : [{ ref: r.ref, task: 'draft' }]
+    if (offersFactPick(r)) return factPickTriedRefs.includes(r.ref) || factPickingRefs.has(r.ref) ? [] : [{ ref: r.ref, task: 'fact_pick' }]
+    return []
+  })
 
   const TERMINAL_GENERATE_KINDS: ReadonlySet<string> = new Set(['not_installed', 'not_authed', 'rate_limit'])
 
@@ -1692,14 +1785,14 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
 
   const onGenerateAll = async (): Promise<void> => {
     if (generateAll !== null) return
-    const refs = generateEligible.map((r) => r.ref)
+    const refs = generateEligible
     const sc = scopeNow()
     if (refs.length === 0 || sc === null) return
     showGeneratePaused(sc.target, null)
     let done = 0
     try {
       for (let i = 0; i < refs.length; i++) {
-        // The batch is bound to the DISPLAYED session: generateOne resolves its
+        // The batch is bound to the DISPLAYED session: each row resolves its
         // row out of `main` and its scope out of `scopeNow`, both of which
         // follow the screen. So leaving the session ENDS the batch — say where
         // it stopped, so the user can resume instead of guessing. A dead page
@@ -1710,10 +1803,13 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
           return
         }
         showGenerateAll(sc.target, { done: i, total: refs.length })
-        const out = await generateOne(refs[i]!)
+        // A Fact pick row does what its own button does: the read when its
+        // Options are unknown, the request, the landing.
+        const { ref, task } = refs[i]!
+        const out = task === 'draft' ? await generateOne(ref) : await factPickOne(ref)
         if (out === 'aborted') return
         // Terminal host problems affect every remaining row identically; the
-        // banner is already up (generateOne set it). Transient per-row failures
+        // banner is already up (the row's own call set it). Transient per-row failures
         // ('timeout', 'process', …) skip the row and continue.
         if (TERMINAL_GENERATE_KINDS.has(out)) return
         done = i + 1
@@ -2885,6 +2981,8 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
                           // The gap shows while the row's text is still the Draft it came with.
                           missing={gaps[row.ref] !== undefined && edits[row.ref] === gaps[row.ref]!.text ? gaps[row.ref]!.missing : undefined}
                           generating={generatingRefs.has(row.ref)}
+                          onFactPick={onFactPick}
+                          factPicking={factPickingRefs.has(row.ref)}
                           filled={filledRefs.includes(row.ref)}
                           acting={acting !== null && acting.ref === row.ref ? acting.action : null}
                           locked={acting !== null}

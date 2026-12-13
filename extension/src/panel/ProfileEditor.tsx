@@ -3,19 +3,10 @@ import {
   ANSWER_BANK_KEYS, PROFILE_KEYS, VALUE_TYPE_OF, displayValue, isFieldKey, isOldText, phoneProposal, refusalOf, toStoredText,
 } from '@jff/shared'
 import { BTN, BTN_PRIMARY, INPUT, MUTED } from './ui'
+import { FACT_LABELS } from './factLabels'
 import { LanguageValuesEditor } from './LanguageValuesEditor'
 import { SalaryEditor } from './SalaryEditor'
 import { WorkAuthEditor } from './WorkAuthEditor'
-
-const FACT_LABELS: Record<string, string> = {
-  firstName: 'First name', lastName: 'Last name', fullName: 'Full name',
-  preferredName: 'Preferred name', email: 'Email', phone: 'Phone',
-  location: 'Current location', city: 'City', region: 'State or region', country: 'Country',
-  linkedin: 'LinkedIn URL', github: 'GitHub URL', portfolio: 'Portfolio URL',
-  currentCompany: 'Current company', currentTitle: 'Current title', workAuth: 'Work authorization',
-  relocate: 'Willing to relocate', salary: 'Salary expectation', notice: 'Notice period',
-  earliestStart: 'Earliest start date', remotePreference: 'Remote preference', pronouns: 'Pronouns',
-}
 
 /**
  * The keys the editor asks for. `sponsorshipNeeded` is not one: its answer is

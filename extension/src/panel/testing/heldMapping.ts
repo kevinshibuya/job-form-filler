@@ -2,7 +2,7 @@ import { afterEach, beforeEach, vi } from 'vitest'
 import 'fake-indexeddb/auto'
 import { act } from '@testing-library/react'
 import {
-  ACCOMMODATION_REASON, OPTIONS_READ, asksAboutAccommodation, norm, type EnumField, type FoundAddress, type JobTextReply, type FieldHandle, type HostErrorKind, type HostResponse, type LearnWordingParams, type OptionPickParams, type ApplyAddressPickParams, type EmailDraftParams, type EmailDraftResult, type MailSendArrivedParams, type MailSendArrivedResult, type MailSendParams, type MailSendResult, type MailSendersResult, type MailStatus, type Resolution,
+  ACCOMMODATION_REASON, OPTIONS_READ, asksAboutAccommodation, norm, type EnumField, type FoundAddress, type JobTextReply, type FieldHandle, type HostErrorKind, type HostResponse, type FactPickParams, type FactPickResult, type LearnWordingParams, type OptionPickParams, type ApplyAddressPickParams, type EmailDraftParams, type EmailDraftResult, type MailSendArrivedParams, type MailSendArrivedResult, type MailSendParams, type MailSendResult, type MailSendersResult, type MailStatus, type Resolution,
 } from '@jff/shared'
 import { clearResume, saveResume } from '../resume'
 
@@ -91,11 +91,17 @@ export interface HeldMappingHost {
   reads: number[]
   /** fid → the reason the page refuses a fill of that Field with. */
   refuse: Record<number, string>
+  /** fid → the reason a read of that Field fails with, such as a menu another
+   *  Control left open. Such a read reports no Options. */
+  refuseRead: Record<number, string>
   /** fid → the Options that Field's Control offers once a Fill opens it. A
    *  fill of such a Field takes the one Option equal to the value or to one of
    *  its candidate words, in the page's wording, and misses as
    *  `no-matching-option` otherwise. Either way the report carries the Options. */
   offers: Record<number, string[]>
+  /** fid → what the page holds when the panel asks for its snapshot, or null
+   *  for a page that answers the snapshot request with none. */
+  snapshot: Record<number, string> | null
   scans: number
   /** chrome.storage.session, as the fake holds it. */
   storage: Record<string, unknown>
@@ -105,6 +111,10 @@ export interface HeldMappingHost {
   pick: (p: OptionPickParams) => { position: number | null } | { error: { kind: HostErrorKind; message: string } } | Promise<{ position: number | null }>
   /** Every `wording.learn` request, in order, as its params (ticket #35). */
   learned: LearnWordingParams[]
+  /** Every `fact.pick` request, in order, as its params (spec #146). */
+  factPicks: FactPickParams[]
+  /** What `fact.pick` answers: an outcome, which the fake names a model for, or an error. Defaults to none. */
+  factPick: (p: FactPickParams) => FactPickAnswer | Promise<FactPickAnswer>
   /** The addresses the page's one frame reports with its Scan reply (spec #66). */
   addresses: FoundAddress[]
   /** Every `applyAddress.pick` request, in order, as its params (spec #66). */
@@ -150,6 +160,10 @@ export interface HeldMappingHost {
   aboutMeSets: string[]
 }
 
+/** A `fact.pick` outcome as a test writes it: the fake adds the model. */
+export type FactPickAnswer = DistributiveOmit<FactPickResult, 'model'> | { error: { kind: HostErrorKind; message: string } }
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never
+
 export type MailStatusAnswer = MailStatus | { error: { kind: HostErrorKind; message: string } }
 export type MailSendersAnswer = MailSendersResult | { error: { kind: HostErrorKind; message: string } }
 export type MailSendAnswer = MailSendResult | { error: { kind: HostErrorKind; message: string } }
@@ -173,8 +187,8 @@ export function installHeldMappingHost(): HeldMappingHost {
     Object.assign(host, {
       fields: [], firstValues: {}, firstCandidates: {}, firstPatch: {}, firstNeedsInput: [], nothingPending: false, holdFirst: false,
       mappingFor: (fs: EnumField[]) => fs.map((f) => resolution(f, {})),
-      held: [], firstRequests: [], firstCompanies: [], frameUrl: 'https://jobs.example.com/apply', mappingCount: 0, page: {}, fills: [], sent: [], reads: [], refuse: {}, offers: {}, scans: 0, storage: {},
-      picks: [], pick: () => ({ position: null }), learned: [],
+      held: [], firstRequests: [], firstCompanies: [], frameUrl: 'https://jobs.example.com/apply', mappingCount: 0, page: {}, fills: [], sent: [], reads: [], refuse: {}, refuseRead: {}, offers: {}, snapshot: null, scans: 0, storage: {},
+      picks: [], pick: () => ({ position: null }), learned: [], factPicks: [], factPick: () => ({ outcome: 'none' }),
       addresses: [], addressPicks: [], addressPick: () => ({ position: null }), emailDrafts: [], emailDraft: draftReply, otherFrames: [], methods: [], jobText: { text: '', selector: null, source: 'none' }, pickText: null, holdScan: false,
       appliedChecks: [], appliedCheck: () => ({ applied: null, appliedByAddress: null }),
       mailStatus: () => ({ state: 'none' }),
@@ -218,6 +232,12 @@ export function installHeldMappingHost(): HeldMappingHost {
         host.picks.push(pp)
         const answer = await host.pick(pp)
         return 'error' in answer ? { requestId, ok: false, error: answer.error } : { requestId, ok: true, result: answer }
+      }
+      if (method === 'fact.pick') {
+        const pp = params as FactPickParams
+        host.factPicks.push(pp)
+        const answer = await host.factPick(pp)
+        return 'error' in answer ? { requestId, ok: false, error: answer.error } : { requestId, ok: true, result: { ...answer, model: 'gpt-test-picker' } }
       }
       if (method === 'applyAddress.pick') {
         const pp = params as ApplyAddressPickParams
@@ -393,7 +413,11 @@ function fakeChrome(host: HeldMappingHost): unknown {
             const offered = host.offers[f.handle.fid]
             const options = offered === undefined ? {} : { options: offered }
             // A read: the Options, and nothing on the page changes.
-            if (f.value === undefined) { failed.push({ handle: f.handle, reason: OPTIONS_READ, ...options }); continue }
+            if (f.value === undefined) {
+              const refused = host.refuseRead[f.handle.fid]
+              failed.push(refused === undefined ? { handle: f.handle, reason: OPTIONS_READ, ...options } : { handle: f.handle, reason: refused })
+              continue
+            }
             const words = [f.value, ...(f.candidates ?? [])].map(norm)
             const option = offered?.find((o) => words.includes(norm(o)))
             const reason = host.refuse[f.handle.fid] ?? (offered !== undefined && option === undefined ? 'no-matching-option' : null)
@@ -403,6 +427,9 @@ function fakeChrome(host: HeldMappingHost): unknown {
             filled.push({ handle: f.handle, committed, ...options })
           }
           return { ok: true, replies: [{ frameId: 0, payload: { ok: true, fill: { epoch: m.epoch, filled, failed } } }], failures: [] }
+        }
+        if (msg?.kind === 'toContent' && m?.type === 'JFF_SNAPSHOT' && host.snapshot !== null) {
+          return { ok: true, replies: [{ frameId: 0, payload: { ok: true, snapshot: { epoch: m.epoch, values: host.snapshot } } }], failures: [] }
         }
         if (msg?.kind === 'toContent') {
           return { ok: true, replies: [{ frameId: 0, payload: { ok: true, jobText: { text: '', selector: null, source: 'none' } } }], failures: [] }
