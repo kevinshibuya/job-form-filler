@@ -96,6 +96,9 @@ export interface HeldMappingHost {
    *  its candidate words, in the page's wording, and misses as
    *  `no-matching-option` otherwise. Either way the report carries the Options. */
   offers: Record<number, string[]>
+  /** fid → what the page holds when the panel asks for its snapshot, or null
+   *  for a page that answers the snapshot request with none. */
+  snapshot: Record<number, string> | null
   scans: number
   /** chrome.storage.session, as the fake holds it. */
   storage: Record<string, unknown>
@@ -181,7 +184,7 @@ export function installHeldMappingHost(): HeldMappingHost {
     Object.assign(host, {
       fields: [], firstValues: {}, firstCandidates: {}, firstPatch: {}, firstNeedsInput: [], nothingPending: false, holdFirst: false,
       mappingFor: (fs: EnumField[]) => fs.map((f) => resolution(f, {})),
-      held: [], firstRequests: [], firstCompanies: [], frameUrl: 'https://jobs.example.com/apply', mappingCount: 0, page: {}, fills: [], sent: [], reads: [], refuse: {}, offers: {}, scans: 0, storage: {},
+      held: [], firstRequests: [], firstCompanies: [], frameUrl: 'https://jobs.example.com/apply', mappingCount: 0, page: {}, fills: [], sent: [], reads: [], refuse: {}, offers: {}, snapshot: null, scans: 0, storage: {},
       picks: [], pick: () => ({ position: null }), learned: [], factPicks: [], factPick: () => ({ outcome: 'none' }),
       addresses: [], addressPicks: [], addressPick: () => ({ position: null }), emailDrafts: [], emailDraft: draftReply, otherFrames: [], methods: [], jobText: { text: '', selector: null, source: 'none' }, pickText: null, holdScan: false,
       appliedChecks: [], appliedCheck: () => ({ applied: null, appliedByAddress: null }),
@@ -417,6 +420,9 @@ function fakeChrome(host: HeldMappingHost): unknown {
             filled.push({ handle: f.handle, committed, ...options })
           }
           return { ok: true, replies: [{ frameId: 0, payload: { ok: true, fill: { epoch: m.epoch, filled, failed } } }], failures: [] }
+        }
+        if (msg?.kind === 'toContent' && m?.type === 'JFF_SNAPSHOT' && host.snapshot !== null) {
+          return { ok: true, replies: [{ frameId: 0, payload: { ok: true, snapshot: { epoch: m.epoch, values: host.snapshot } } }], failures: [] }
         }
         if (msg?.kind === 'toContent') {
           return { ok: true, replies: [{ frameId: 0, payload: { ok: true, jobText: { text: '', selector: null, source: 'none' } } }], failures: [] }

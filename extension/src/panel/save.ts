@@ -1,5 +1,6 @@
 import { isConsentCheckbox, type EnumField, type Resolution, type SaveItem } from '@jff/shared'
 import { SNAPSHOT_KEY_RE } from '../snapshotKey'
+import { FACT_PICK } from './factPick'
 import { refOf } from './group'
 
 export interface StoredSnapshot {
@@ -86,8 +87,13 @@ export function buildSaveItems(input: SaveInput): SaveItem[] {
     const gapDraft = input.gapDrafts?.[ref]
     if (gapDraft !== undefined && gapDraft.trim() === final) continue
 
+    // A Value equal to the one the tool put there is not the user's answer,
+    // except an accepted Fact pick (ADR 0015): Accept is the user's approval,
+    // and it promotes the row out of Proposed with the reason left in place.
+    // The Basis stays with the row and never reaches the item.
+    const acceptedFactPick = resolution.reason === FACT_PICK && resolution.tier === 'auto'
     const engine = (resolution.value ?? '').trim()
-    if (engine !== '' && engine === final) continue
+    if (engine !== '' && engine === final && !acceptedFactPick) continue
 
     items.push({
       handle: resolution.handle,
