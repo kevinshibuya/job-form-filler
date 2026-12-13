@@ -234,6 +234,13 @@ export function createFakeHostPort(): HostPort {
         'email.draft': { subject: 'Application', body: 'Hello,\n\nFake Draft.\n\nBest regards,\nFake User', model: 'fake', language: 'en', missingLinks: [], unsupportedClaims: [], unchecked: false },
         save: { saved: 0 },
         'qa.list': { page: 0, done: true, items: [], omitted: 0 },
+        // The Providers the canned Self-check reads, and the bootstrap paths.
+        'providers.list': {
+          providers: FAKE_SELF_CHECK.providers.map(({ id, kind, name }) => ({
+            id, kind, name, binaryPath: `/usr/local/bin/${kind}`, configHome: '', auth: 'signIn', createdAt: new Date(0).toISOString(),
+          })),
+          bootstrapPaths: { claude: '/usr/local/bin/claude', codex: '/usr/local/bin/codex' },
+        },
         // The Mail account: the canned host has none, so the settings page shows the wizard.
         'mail.status': { state: 'none' },
         // Usage (ticket #134): the canned Session has made no AI call, and
