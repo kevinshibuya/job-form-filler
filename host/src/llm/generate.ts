@@ -31,6 +31,9 @@ export interface GenerationInput {
 export interface SavedAnswerPair {
   question: string
   answer: string
+  /** The id the Fact pick shows before the pair, so the model can point at
+   *  it (spec #146). Generation sends none. */
+  id?: string
 }
 
 /** The most the Saved answers block's pairs may take, in characters. */
@@ -103,14 +106,25 @@ export function projectNotesBlock(projectNotes: string | null): string[] {
  * whole: one that does not fit what is left of the cap is left out, never cut.
  */
 export function savedAnswerLines(pairs: readonly SavedAnswerPair[]): string[] {
-  const out: string[] = []
+  return sentSavedAnswers(pairs).map((p) => `${p.id === undefined ? '' : `[${p.id}] `}${pairText(p)}`)
+}
+
+/** A pair as the block shows it, without its id. A blank line inside an
+ *  answer would end the block early; it closes up. */
+function pairText({ question, answer }: SavedAnswerPair): string {
+  return `Q: ${fence('stored_question', question, CAPS.label)}\nA: ${answer.trim().replace(/\n\s*\n/g, '\n')}`
+}
+
+/** The pairs the Saved answers block carries, in its order. The cap counts
+ *  each pair without its id, so the Fact pick and Generation send the same
+ *  pairs from the same store. */
+export function sentSavedAnswers<P extends SavedAnswerPair>(pairs: readonly P[]): P[] {
+  const out: P[] = []
   let used = 0
-  for (const { question, answer } of pairs) {
-    if (asksAboutAccommodation(question) || answer.trim() === '') continue
-    // A blank line inside an answer would end the block early; it closes up.
-    const pair = `Q: ${fence('stored_question', question, CAPS.label)}\nA: ${answer.trim().replace(/\n\s*\n/g, '\n')}`
+  for (const pair of pairs) {
+    if (asksAboutAccommodation(pair.question) || pair.answer.trim() === '') continue
     // The newline between this pair and the one before it counts too.
-    const cost = pair.length + (out.length === 0 ? 0 : 1)
+    const cost = pairText(pair).length + (out.length === 0 ? 0 : 1)
     if (used + cost > SAVED_ANSWERS_MAX) continue
     out.push(pair)
     used += cost
@@ -145,12 +159,27 @@ export interface GenerationOutput {
  * left out, as is any row that is not a Known key.
  */
 export function buildProfileSummary(profile: Record<string, string>, bank: Record<string, string>): string {
-  return [...Object.entries(profile), ...Object.entries(bank)]
-    .flatMap(([k, v]) => {
-      const shown = isFieldKey(k) ? displayValue(k, v) : null
-      return shown === null || shown.trim() === '' ? [] : [`${k}: ${shown}`]
-    })
-    .join('\n')
+  return profileEntries(profile, bank).map((e) => `${e.key}: ${e.value}`).join('\n')
+}
+
+/** One line of the CANDIDATE FACTS block: a Known key, its Value as the
+ *  model reads it, and the table it is stored in. */
+export interface ProfileEntry {
+  table: 'profile' | 'answer_bank'
+  key: string
+  value: string
+}
+
+/** The entries buildProfileSummary writes, in its order: the Profile, then the Answer bank. */
+export function profileEntries(profile: Record<string, string>, bank: Record<string, string>): ProfileEntry[] {
+  const rows = [
+    ...Object.entries(profile).map(([k, v]) => ['profile', k, v] as const),
+    ...Object.entries(bank).map(([k, v]) => ['answer_bank', k, v] as const),
+  ]
+  return rows.flatMap(([table, key, v]) => {
+    const shown = isFieldKey(key) ? displayValue(key, v) : null
+    return shown === null || shown.trim() === '' ? [] : [{ table, key, value: shown }]
+  })
 }
 
 /** The context both the drafting and the reviewing prompt share: trusted
