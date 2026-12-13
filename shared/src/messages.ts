@@ -697,6 +697,9 @@ export const HostRequestSchema = z.discriminatedUnion('method', [
   z.object({ requestId: z.string().min(1), method: z.literal('session.discard'), params: z.object({ id: SessionIdSchema }).strict() }),
   // A Session's Usage (ticket #133): its tokens per model and its AI calls.
   z.object({ requestId: z.string().min(1), method: z.literal('usage.session'), params: z.object({ id: SessionIdSchema }).strict() }),
+  // Every Provider's Limit windows (ticket #134), read now. A reading that
+  // fails or takes too long is that Provider's unavailable, never the request's.
+  z.object({ requestId: z.string().min(1), method: z.literal('limits.list'), params: z.object({}).passthrough() }),
   // Providers (spec #120, ticket #127): list, add, edit and remove. The list
   // also answers the bootstrap path of each kind. Add and edit answer the
   // Provider as it now stands.

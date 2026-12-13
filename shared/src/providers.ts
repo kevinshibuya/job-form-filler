@@ -128,3 +128,31 @@ export const AssignmentSetParamsSchema = z.object({
   effort: z.string().trim().min(1).max(EFFORT_MAX).nullable(),
 }).strict()
 export type AssignmentSetParams = z.infer<typeof AssignmentSetParamsSchema>
+
+/** One Limit window (spec #120): a rolling allowance of a Provider, as the
+ *  share of it used and when it resets. A weekly window of one named model
+ *  carries the model. */
+export const LimitWindowSchema = z.object({
+  kind: z.enum(['session', 'weekly', 'weeklyModel']),
+  /** Set for a weekly window of one named model. */
+  model: z.string().nullable(),
+  /** 0 to 1. */
+  usedShare: z.number().min(0).max(1),
+  resetsAt: z.string(),
+})
+export type LimitWindow = z.infer<typeof LimitWindowSchema>
+
+/** A Provider's Limit windows, or why they could not be read. */
+export const LimitWindowsSchema = z.discriminatedUnion('available', [
+  z.object({ available: z.literal(true), windows: z.array(LimitWindowSchema) }),
+  z.object({ available: z.literal(false), reason: z.string() }),
+])
+export type LimitWindows = z.infer<typeof LimitWindowsSchema>
+
+/** `limits.list`'s answer (ticket #134): every Provider, in the order they
+ *  were created, each with its Limit windows or why they are unavailable. */
+export const LimitsListSchema = z.object({
+  providers: z.array(z.object({ id: ProviderIdSchema, name: z.string(), kind: ProviderKindSchema, limits: LimitWindowsSchema })),
+})
+export type LimitsList = z.infer<typeof LimitsListSchema>
+export type ProviderLimits = LimitsList['providers'][number]

@@ -6,7 +6,8 @@ import { FieldRow, WaitingRow } from './FieldRow'
 import { offersGeneration } from './generationOffer'
 import { buildRows, refOf, type Row } from './group'
 import { captureFrame, captureRequest, heldValues } from './capture'
-import { createHostPort, ERROR_COPY, hostErrorText, type HostPort } from './port'
+import { createHostPort, ERROR_COPY, hostErrorText, watchAiCalls, type HostPort, type WatchedPort } from './port'
+import { UsageStrip } from './UsageStrip'
 import { readGenerateReply } from './generateReply'
 import { profileCompleteness, type Completeness } from './completeness'
 import { OnboardingView } from './OnboardingView'
@@ -333,6 +334,9 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
   /* -------------------------------------------------- panel-global UI state */
 
   const [check, setCheck] = useState<SelfCheck | null>(null)
+  /** The port as the Usage strip listens to it (ticket #134): the same one
+   *  every request goes through, set once the panel has connected. */
+  const [watchedPort, setWatchedPort] = useState<WatchedPort | null>(null)
   const [hostError, setHostError] = useState<string | null>(null)
   const [booted, setBooted] = useState(false)
   const [scanNonce, setScanNonce] = useState(0)
@@ -667,8 +671,11 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
   /* ------------------------------------------------------------- lifecycle */
 
   useEffect(() => {
-    const port = createHostPort()
+    // Every request goes through the one port that says when an AI call
+    // happened, so the Usage strip learns of each without the senders' help.
+    const port = watchAiCalls(createHostPort())
     portRef.current = port
+    setWatchedPort(port)
     port.onDisconnect(() => setHostError(ERROR_COPY.unreachable))
     void port.request<SelfCheck>('selfCheck', {}).then((r) => {
       if (r.ok) setCheck(r.result)
@@ -3008,6 +3015,9 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
           )}
             </>
           )}
+
+      {/* Usage and Limit windows (ticket #134) block nothing above them. */}
+      {watchedPort !== null && <UsageStrip port={watchedPort} sessionId={session?.id ?? null} />}
     </main>
   )
 }
