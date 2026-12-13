@@ -1167,6 +1167,9 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
       // swap is not that — the results are still true of tab 7, so they go to
       // tab 7's row instead of the screen.
       if (!alive(sc)) return
+      // The Session this Scan belongs to: every AI call it leads to is logged
+      // against its id (spec #120).
+      const sessionId = ownedSession()?.id
       const first = settleFill(out.resolutions, out.fill)
       // Precedence: captcha > empty > llm failure > done. A captcha'd page may
       // also be field-less; the captcha is the actionable fact.
@@ -1239,7 +1242,7 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
       if (autoPick.params !== null) void pickAfterRevisit(sc, autoPick.params)
       if (out.llmError !== null) setHostError(hostErrorText(out.llmError))
       const pickStillCurrent = (): boolean => mountedRef.current && alive(sc) && rt.epoch === out.epoch
-      runPicks(target, sc.gen, picksOwed(out.resolutions, out.fields, out.fill), pickStillCurrent)
+      runPicks(target, sc.gen, picksOwed(out.resolutions, out.fields, out.fill), pickStillCurrent, sessionId)
       // The second step runs OUTSIDE the scan latch: it is not awaited here, so
       // the latch frees as soon as this scan's first step has settled, and a
       // newer Scan starts without waiting on Mapping.
@@ -1249,6 +1252,7 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
         void (async () => {
           const mapped = await runMapping({
             port, sendToTab: (frameId, message) => sendToTab(target, frameId, message), hostname, url, company: out.company,
+            ...(sessionId === undefined ? {} : { sessionId }),
           }, out, isCurrent)
           // Dropped by the epoch the Scan carries: a newer Scan owns the rows.
           if (mapped === null || !isCurrent()) return
@@ -1277,7 +1281,7 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
           })
           const shownAfterMapping = recounted.outcome
           if (shownAfterMapping !== null && inScope(sc)) { lastOutcomeRef.current = shownAfterMapping; setScanStatus(shownAfterMapping) }
-          runPicks(target, sc.gen, picksOwed(mapped.resolutions, out.pending, mapped.fill), isCurrent)
+          runPicks(target, sc.gen, picksOwed(mapped.resolutions, out.pending, mapped.fill), isCurrent, sessionId)
           if (mapped.llmError !== null && inScope(sc)) setHostError(hostErrorText(mapped.llmError))
         })().catch(swallow).finally(() => {
           if (rt.mappingEpoch === out.epoch) rt.mappingEpoch = null
@@ -1460,10 +1464,10 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
    * miss and the picker while the model runs. A pick whose Scan is no longer
    * current lands nowhere.
    */
-  const runPicks = (target: number, gen: number, owed: PickRequest[], stillCurrent: () => boolean): void => {
+  const runPicks = (target: number, gen: number, owed: PickRequest[], stillCurrent: () => boolean, sessionId: string | undefined): void => {
     for (const req of owed) {
       void (async () => {
-        const outcome = await requestPick(portRef.current, req)
+        const outcome = await requestPick(portRef.current, req, sessionId)
         if (!stillCurrent()) return
         await landPickOn({ target, gen }, req, outcome)
       })().catch(swallow)
@@ -1510,7 +1514,7 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
         await settleMiss(sc, row, 'Accept', out)
         const owed = pickOwed(row.resolution, row.field, out, value)
         if (owed === null) return
-        const outcome = await requestPick(portRef.current, owed)
+        const outcome = await requestPick(portRef.current, owed, sessionRef.current?.id)
         if (!alive(sc)) return
         await landPickOn(sc, owed, outcome)
         return
@@ -1577,7 +1581,7 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
         // asked then. Not awaited: the row shows the miss and its Options while
         // the model runs.
         const owed = row.resolution.reason === NO_MATCH ? null : pickOwed(row.resolution, row.field, out, value)
-        if (owed !== null) runPicks(sc.target, sc.gen, [owed], () => mountedRef.current && alive(sc))
+        if (owed !== null) runPicks(sc.target, sc.gen, [owed], () => mountedRef.current && alive(sc), sessionRef.current?.id)
         return
       }
       const { committed } = out
@@ -1634,7 +1638,8 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
     const row = main.find((r) => r.ref === ref && offersGeneration(r))  // foreign rows never generate
     const port = portRef.current
     const sc = scopeNow()
-    if (row === undefined || port === null || sc === null || generatingRefs.has(ref)) return 'skipped'
+    const owner = sessionRef.current
+    if (row === undefined || port === null || sc === null || owner === null || generatingRefs.has(ref)) return 'skipped'
     // Same rule as Accept/Fill: a draft answering a DEAD page's question must
     // never land in edits (spec D3).
     setGeneratingRefs((s) => new Set(s).add(ref))
@@ -1649,6 +1654,10 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
         // The row's label picks the writer's rules; a row Mapping left
         // without one is drafted as a personal fact (spec #98).
         fieldClass: row.resolution.fieldClass ?? 'personal_fact',
+        // The Session the Draft is for, and whether the row already holds a
+        // Draft this one replaces (ticket #133).
+        sessionId: owner.id,
+        regeneration: owner.generatedRefs.includes(ref),
       })
       // Only the OWNING session's death aborts a draft — a tab switch just means
       // it settles into storage. Two rows on two sessions can be generating at

@@ -664,7 +664,10 @@ async function fillAuto(
 export const MAPPING_LOST = 'mapping-lost'
 
 /** What `runMapping` needs: the host, the scan's own relay, and the page context. */
-export type MappingDeps = Pick<ScanDeps, 'port' | 'sendToTab' | 'hostname' | 'url' | 'company'>
+export type MappingDeps = Pick<ScanDeps, 'port' | 'sendToTab' | 'hostname' | 'url' | 'company'> & {
+  /** The Session the Scan belongs to (spec #120): Mapping's AI call is logged against it. */
+  sessionId?: string
+}
 
 /** The second step's result, merged by the caller onto the first step's rows. */
 export interface MappingOutcome {
@@ -709,6 +712,7 @@ export async function runMapping(
       jobText: scan.jobText,
       fields: scan.pending,
       ats: scan.ats,
+      ...(deps.sessionId === undefined ? {} : { sessionId: deps.sessionId }),
     })
   } catch (e) {
     return isCurrent() ? failed({ kind: 'unreachable', message: e instanceof Error ? e.message : String(e) }) : null

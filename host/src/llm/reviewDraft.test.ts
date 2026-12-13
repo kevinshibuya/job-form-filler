@@ -79,7 +79,7 @@ describe('reviewDraft', () => {
 
   it('returns the reviewer draft and the sentences it flagged', async () => {
     await expect(reviewDraft(checkerAnswering({ reply: { draft: 'refined', unsupported: ['I need no help.'] } }), 'reviewDraft', input, 'original'))
-      .resolves.toEqual({ draft: 'refined', unsupported: ['I need no help.'] })
+      .resolves.toMatchObject({ draft: 'refined', unsupported: ['I need no help.'] })
   })
 
   it('fails as unusable output on a reply in the old shape, with no list', async () => {
@@ -89,7 +89,7 @@ describe('reviewDraft', () => {
 
   it('reads a null list as one that flagged nothing', async () => {
     await expect(reviewDraft(checkerAnswering({ reply: { draft: 'refined', unsupported: null } }), 'reviewDraft', input, 'original'))
-      .resolves.toEqual({ draft: 'refined', unsupported: [] })
+      .resolves.toMatchObject({ draft: 'refined', unsupported: [] })
   })
 
   it('propagates a checker failure to the caller (the handler degrades, not this module)', async () => {

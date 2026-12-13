@@ -88,10 +88,11 @@ export type DriverFactory = (spec: ProviderSpec) => ProviderDriver
 export type DriverRegistry = Readonly<Record<ProviderKind, DriverFactory>>
 
 /**
- * A failed AI call: one of the existing error kinds, and whatever Usage was
- * known. The AI caller names its Task and the Provider it ran on (ticket
- * #129); a driver's own error names neither, since a driver does not know
- * which Provider it was built for.
+ * A failed AI call: one of the existing error kinds, whatever Usage was
+ * known, and how long the attempt took when the driver says. The AI caller
+ * names its Task and the Provider it ran on (ticket #129); a driver's own
+ * error names neither, since a driver does not know which Provider it was
+ * built for.
  */
 export class AiCallError extends Error {
   constructor(
@@ -100,6 +101,8 @@ export class AiCallError extends Error {
     readonly usage: Usage = UNKNOWN_USAGE,
     readonly task: Task | null = null,
     readonly provider: FailedProvider | null = null,
+    /** null: the driver did not say; the AI caller times the attempt itself. */
+    readonly durationMs: number | null = null,
   ) {
     super(message)
     this.name = 'AiCallError'
@@ -126,10 +129,13 @@ export function describeFailure(e: unknown, task: Task): AiFailure {
 export function asAiCallError(e: unknown): AiCallError | null {
   if (e instanceof AiCallError) return e
   if (!(e instanceof Error) || e.name !== 'AiCallError') return null
-  const { kind, usage, task, provider } = e as { kind?: unknown; usage?: Partial<Usage>; task?: Task | null; provider?: FailedProvider | null }
+  const { kind, usage, task, provider, durationMs } = e as {
+    kind?: unknown; usage?: Partial<Usage>; task?: Task | null; provider?: FailedProvider | null; durationMs?: unknown
+  }
   if (typeof kind !== 'string' || !(HOST_ERROR_KINDS as readonly string[]).includes(kind)) return null
   const known: Usage = { input: usage?.input ?? null, cached: usage?.cached ?? null, output: usage?.output ?? null }
-  return new AiCallError(kind as HostErrorKind, e.message, known, task ?? null, provider ?? null)
+  const took = typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs >= 0 ? durationMs : null
+  return new AiCallError(kind as HostErrorKind, e.message, known, task ?? null, provider ?? null, took)
 }
 
 /** The two failures one more attempt may cure. */

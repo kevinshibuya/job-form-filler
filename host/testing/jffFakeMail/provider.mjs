@@ -15,8 +15,8 @@ const SIGNED_IN = Object.freeze({ installed: true, signedIn: true, detail: 'sign
  * A failed AI call, shaped as host/src/ai/driver.ts's AiCallError and matched
  * by its name and kind, so this module needs no import from the host.
  */
-function aiCallError(kind, message, usage, task = null) {
-  return Object.assign(new Error(message), { name: 'AiCallError', kind, usage, task })
+function aiCallError(kind, message, usage, task = null, durationMs = null) {
+  return Object.assign(new Error(message), { name: 'AiCallError', kind, usage, task, durationMs })
 }
 
 const usageOf = (u = {}) => ({ input: u.input ?? null, cached: u.cached ?? null, output: u.output ?? null })
@@ -159,7 +159,8 @@ export function createFakeProvider(script = {}, opts = {}) {
         }
         await orStop(tick())
         if ('error' in outcome) {
-          throw aiCallError(outcome.error, outcome.message ?? `scripted ${outcome.error}`, usageOf(outcome.usage))
+          throw aiCallError(outcome.error, outcome.message ?? `scripted ${outcome.error}`, usageOf(outcome.usage), null,
+            outcome.durationMs ?? Date.now() - started)
         }
         return {
           reply: outcome.reply,

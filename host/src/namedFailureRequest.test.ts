@@ -41,7 +41,7 @@ describe('a failed request names its Task and its Provider', () => {
 
     const res = await host.send('generate', GENERATE_REQUEST)
     expect(res).toEqual({
-      requestId: expect.any(String), ok: false,
+      requestId: expect.any(String), ok: false, aiCalls: 1,
       error: { kind: 'rate_limit', message: expect.any(String), task: 'generate', provider: { id: personal.id, name: 'Claude Code (personal)' } },
     })
     // At its limit is not transient: one attempt, and nothing on the other one.
@@ -72,7 +72,7 @@ describe('a failed request names its Task and its Provider', () => {
     const host = providerHost(db)
     const res = await host.send('facts.extract', { cvText: 'Ada Lovelace, ada@example.com' })
     expect(res).toEqual({
-      requestId: expect.any(String), ok: false,
+      requestId: expect.any(String), ok: false, aiCalls: 0,
       error: { kind: 'no_provider', message: expect.stringMatching(/Provider/), task: 'factsExtract', provider: null },
     })
     expect(host.built).toEqual([])

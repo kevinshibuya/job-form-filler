@@ -42,6 +42,26 @@ export type AiFailure = z.infer<typeof AiFailureSchema>
  * An AI call's failure adds its Task and Provider, as an AiFailure has them;
  * any other failure carries neither.
  */
+/**
+ * A Session's durable id (spec #120): the Side panel gives it when the
+ * Session starts and keeps it in the tab's Session. The Native host keys the
+ * Session's record by it.
+ */
+export const SessionIdSchema = z.string().min(1).max(100)
+export type SessionId = z.infer<typeof SessionIdSchema>
+
+/**
+ * What a request that makes an AI call inside a Session carries (spec #120,
+ * ticket #133): the Session's id, so each AI call it makes is logged against
+ * it. A request with none, such as Onboarding's fact extraction, logs its AI
+ * calls outside a Session.
+ */
+const inSession = { sessionId: SessionIdSchema.optional() }
+
+/** A writer's request says whether it asks for a Draft in place of one the
+ *  Field's row, or the Application email, already holds (ticket #133). */
+const regenerationMark = { regeneration: z.boolean().optional() }
+
 export const HostErrorSchema = z.object({
   kind: HostErrorKindSchema,
   message: z.string(),
@@ -84,6 +104,7 @@ export const ResolveParamsSchema = z.object({
    *  branches on nothing. Optional, and any string, so a panel and a host a
    *  release apart still talk; an absent one reads as `generic`. */
   ats: z.string().min(1).max(64).optional(),
+  ...inSession,
 })
 export type ResolveParams = z.infer<typeof ResolveParamsSchema>
 
@@ -91,6 +112,7 @@ export const OptionPickParamsSchema = z.object({
   label: z.string(),
   value: z.string().min(1),
   options: z.array(z.string()).min(1),
+  ...inSession,
 })
 export type OptionPickParams = z.infer<typeof OptionPickParamsSchema>
 
@@ -183,6 +205,7 @@ export const ApplyAddressPickParamsSchema = z.object({
   title: z.string().nullable(),
   company: z.string().nullable(),
   jobText: z.string(),
+  ...inSession,
 })
 export type ApplyAddressPickParams = z.infer<typeof ApplyAddressPickParamsSchema>
 
@@ -232,6 +255,8 @@ export const EmailDraftParamsSchema = z.object({
   cvText: z.string().optional(),
   language: EmailLanguageSchema.optional(),
   instruction: z.string().max(EMAIL_INSTRUCTION_MAX).optional(),
+  ...inSession,
+  ...regenerationMark,
 })
 export type EmailDraftParams = z.infer<typeof EmailDraftParamsSchema>
 
@@ -333,14 +358,6 @@ export const AppliedTextsSchema = z.object({
 })
 export type AppliedTexts = z.infer<typeof AppliedTextsSchema>
 
-/**
- * A Session's durable id (spec #120): the Side panel gives it when the
- * Session starts and keeps it in the tab's Session. The Native host keys the
- * Session's record by it.
- */
-export const SessionIdSchema = z.string().min(1).max(100)
-export type SessionId = z.infer<typeof SessionIdSchema>
-
 /** How a Session ended. A record with none is abandoned, unless it is still open. */
 export const SESSION_ENDS = ['applied', 'discarded'] as const
 export const SessionEndSchema = z.enum(SESSION_ENDS)
@@ -380,6 +397,25 @@ export const SessionRecordSchema = z.object({
   endedAt: z.string().nullable(),
 })
 export type SessionRecord = z.infer<typeof SessionRecordSchema>
+
+/** One model's tokens in a Session (ticket #133): input read uncached, input
+ *  read from cache, and output, summed over its AI calls. A count no AI call
+ *  reported adds nothing. */
+export const ModelTokensSchema = z.object({
+  model: z.string(),
+  input: z.number().int().nonnegative(),
+  cached: z.number().int().nonnegative(),
+  output: z.number().int().nonnegative(),
+})
+export type ModelTokens = z.infer<typeof ModelTokensSchema>
+
+/** The reply to `usage.session`: the Session's tokens per model, and how many
+ *  AI calls it made, failed ones included. */
+export const SessionUsageSchema = z.object({
+  models: z.array(ModelTokensSchema),
+  aiCalls: z.number().int().nonnegative(),
+})
+export type SessionUsage = z.infer<typeof SessionUsageSchema>
 
 /* ------------------------------------------------------------ Mail account */
 
@@ -592,6 +628,8 @@ export const HostRequestSchema = z.discriminatedUnion('method', [
       // The row's label from its Resolution: which rules the writer follows.
       // A request without one is drafted as a personal fact (spec #98).
       fieldClass: FieldClassSchema.optional(),
+      ...inSession,
+      ...regenerationMark,
       // Strict: Generation for a Prose Field takes no instruction (spec #66),
       // so a request that carries one is refused, not quietly trimmed.
     }).strict(),
@@ -657,6 +695,8 @@ export const HostRequestSchema = z.discriminatedUnion('method', [
   // request; closing the tab reports nothing.
   z.object({ requestId: z.string().min(1), method: z.literal('session.record'), params: SessionRecordParamsSchema }),
   z.object({ requestId: z.string().min(1), method: z.literal('session.discard'), params: z.object({ id: SessionIdSchema }).strict() }),
+  // A Session's Usage (ticket #133): its tokens per model and its AI calls.
+  z.object({ requestId: z.string().min(1), method: z.literal('usage.session'), params: z.object({ id: SessionIdSchema }).strict() }),
   // Providers (spec #120, ticket #127): list, add, edit and remove. The list
   // also answers the bootstrap path of each kind. Add and edit answer the
   // Provider as it now stands.
@@ -730,11 +770,16 @@ export const SelfCheckSchema = z.object({
 })
 export type SelfCheck = z.infer<typeof SelfCheckSchema>
 
+/** On the response to a request that can make an AI call: how many it made,
+ *  each attempt that reached a Provider counted (ticket #133). */
+const aiCallCount = { aiCalls: z.number().int().nonnegative().optional() }
+
 export const HostResponseSchema = z.union([
-  z.object({ requestId: z.string(), ok: z.literal(true), result: z.unknown() }),
+  z.object({ requestId: z.string(), ok: z.literal(true), result: z.unknown(), ...aiCallCount }),
   z.object({
     requestId: z.string(), ok: z.literal(false),
     error: HostErrorSchema,
+    ...aiCallCount,
   }),
 ])
 export type HostResponse = z.infer<typeof HostResponseSchema>

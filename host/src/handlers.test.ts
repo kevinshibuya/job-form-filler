@@ -180,7 +180,7 @@ describe('handleRequest', () => {
       unsupported: ['I do not need any accommodations.'],
     } })
     const r = await handleRequest(deps, genReq('gen-w1'))
-    expect(r).toEqual({ requestId: 'gen-w1', ok: true, result: {
+    expect(r).toEqual({ requestId: 'gen-w1', ok: true, aiCalls: 2, result: {
       draft: 'I would enjoy this role. I do not need any accommodations.',
       model: WRITER,
       unsupportedClaims: ['I do not need any accommodations.'],
@@ -212,19 +212,19 @@ describe('handleRequest', () => {
     queue('generate', { reply: { draft: 'claude draft', missing: null } })
     queue('reviewDraft', { reply: { draft: 'I would enjoy this role.', unsupported: ['I have no disability.'] } })
     const only = await handleRequest(deps, genReq('gen-w4'))
-    expect(only).toEqual({ requestId: 'gen-w4', ok: true, result: { draft: 'I would enjoy this role.', model: WRITER } })
+    expect(only).toEqual({ requestId: 'gen-w4', ok: true, aiCalls: 2, result: { draft: 'I would enjoy this role.', model: WRITER } })
   })
 
   it('gives no warning when the Draft check flags nothing, or replies in the old shape', async () => {
     queue('generate', { reply: { draft: 'claude draft', missing: null } })
     queue('reviewDraft', { reply: { draft: 'I would enjoy this role.', unsupported: [] } })
     expect(await handleRequest(deps, genReq('gen-w5')))
-      .toEqual({ requestId: 'gen-w5', ok: true, result: { draft: 'I would enjoy this role.', model: WRITER } })
+      .toEqual({ requestId: 'gen-w5', ok: true, aiCalls: 2, result: { draft: 'I would enjoy this role.', model: WRITER } })
 
     queue('generate', { reply: { draft: 'claude draft', missing: null } })
     queue('reviewDraft', { reply: { draft: 'I would enjoy this role.', unsupported: [] } })
     expect(await handleRequest(deps, genReq('gen-w6')))
-      .toEqual({ requestId: 'gen-w6', ok: true, result: { draft: 'I would enjoy this role.', model: WRITER } })
+      .toEqual({ requestId: 'gen-w6', ok: true, aiCalls: 2, result: { draft: 'I would enjoy this role.', model: WRITER } })
   })
 
   it('returns the unchecked Draft with no unsupported-claim warning when the Draft check fails', async () => {
@@ -232,7 +232,7 @@ describe('handleRequest', () => {
     queue('reviewDraft', { error: 'timeout', message: 'codex exec exceeded 120000ms' })
     expect(await handleRequest(deps, genReq('gen-w7')))
       .toEqual({
-        requestId: 'gen-w7', ok: true,
+        requestId: 'gen-w7', ok: true, aiCalls: 2,
         result: {
           draft: 'I do not need any accommodations.', model: WRITER,
           checkFailure: { kind: 'timeout', message: 'codex exec exceeded 120000ms', task: 'reviewDraft', provider: { id: 2, name: 'Codex' } },

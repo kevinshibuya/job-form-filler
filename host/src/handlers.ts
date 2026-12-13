@@ -1,7 +1,7 @@
 import type Database from 'better-sqlite3'
 import {
   ABOUT_ME_MAX, FACT_MAX_CHARS, HostRequestSchema, isFieldKey, isProfileKey, normalizeFactValue, TASK_NAMES, TASKS, toStoredText,
-  type FieldKey, type GenerateResult, type HostError, type HostErrorKind, type HostRequest, type HostResponse, type Provider,
+  type FieldKey, type GenerateResult, type HostError, type HostErrorKind, type HostMethod, type HostRequest, type HostResponse, type Provider,
   type ResolveParams, type SelfCheck, type Task, type TaskAssignment,
 } from '@jff/shared'
 import { saveCapture } from './capture.js'
@@ -14,9 +14,10 @@ import {
   setProfile, upsertAnswer,
 } from './db/repos.js'
 import { endSession, recordSession } from './db/sessionRecords.js'
+import { readSessionUsage } from './db/aiCalls.js'
 import { addProvider, editProvider, getProvider, listProviders, removeProvider } from './db/providers.js'
 import { resetAssignment, setAssignment } from './db/modelAssignments.js'
-import type { AiCaller } from './ai/aiCaller.js'
+import { withCallContext, type AiCaller } from './ai/aiCaller.js'
 import { AiCallError, describeFailure } from './ai/driver.js'
 import type { ProviderPool } from './ai/providerPool.js'
 import { readEffectiveAssignment } from './providerDefaults.js'
@@ -76,6 +77,30 @@ export interface HandlerDeps {
  *  log (spec #66): each one acts on the Mail account or reads its state now. */
 const NEVER_REPLAYED = 'mail.'
 
+/** The requests that can make an AI call. Each answers how many it made
+ *  (ticket #133), and logs them against the Session it names, if any. */
+const AI_METHODS: ReadonlySet<HostMethod> = new Set<HostMethod>([
+  'resolve.mapping', 'generate', 'facts.extract', 'option.pick', 'applyAddress.pick', 'email.draft',
+])
+
+/**
+ * A request that can make an AI call, computed with the AI caller scoped to
+ * it: each AI call carries the request's Session and its regeneration mark,
+ * and the response says how many AI calls the request made, failed ones
+ * included. A replayed response made none, and is answered as it was stored.
+ */
+async function computeCounted(deps: HandlerDeps, req: HostRequest): Promise<HostResponse> {
+  let aiCalls = 0
+  const { sessionId, regeneration } = req.params as { sessionId?: string; regeneration?: boolean }
+  const ai = withCallContext(deps.ai, {
+    ...(sessionId === undefined ? {} : { sessionId }),
+    ...(regeneration === undefined ? {} : { regeneration }),
+    onAttempt: () => { aiCalls++ },
+  })
+  const response = await compute({ ...deps, ai }, req)
+  return { ...response, aiCalls }
+}
+
 const waterfallDeps = (deps: HandlerDeps): WaterfallDeps =>
   ({ db: deps.db, ai: deps.ai, mappingTimeoutMs: 240_000 })
 
@@ -114,7 +139,7 @@ export async function handleRequest(deps: HandlerDeps, req: HostRequest): Promis
     try { return JSON.parse(cached.value) as HostResponse } catch { /* fall through and recompute */ }
   }
 
-  const response = await compute(deps, req)
+  const response = AI_METHODS.has(req.method) ? await computeCounted(deps, req) : await compute(deps, req)
   if (response.ok) {
     const stored = safe(() => putCachedResponse(deps.db, req.requestId, JSON.stringify(response)))
     if (!stored.ok) log('warn', 'could not cache response', { requestId: req.requestId })
@@ -238,6 +263,8 @@ async function compute(deps: HandlerDeps, req: HostRequest): Promise<HostRespons
           const checked = await reviewDraft(deps.ai, 'reviewDraft', input, draft)
           const final = sanitizeDraft(checked.draft)
           const unsupportedClaims = claimsInDraft(final, checked.unsupported)
+          // The check flagged something the user sees (ticket #133).
+          if (unsupportedClaims.length > 0) checked.markFlagged()
           reply = unsupportedClaims.length === 0 ? { draft: final, model, ...gap } : { draft: final, model, unsupportedClaims, ...gap }
         } catch (e) {
           // The reply says why the check did not run, and on which Provider
@@ -381,6 +408,10 @@ async function compute(deps: HandlerDeps, req: HostRequest): Promise<HostRespons
       // Discard ends the Session as discarded. An end already recorded stays.
       case 'session.discard':
         return ok(req.requestId, endSession(db, req.params.id, 'discarded'))
+
+      // A Session's Usage (ticket #133): its tokens per model and its AI calls.
+      case 'usage.session':
+        return ok(req.requestId, readSessionUsage(db, req.params.id))
 
       // Providers (ticket #127). A change reaches every Native host process
       // at its next AI call: each compares its drivers with the rows then.

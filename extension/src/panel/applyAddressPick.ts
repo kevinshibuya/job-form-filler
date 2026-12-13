@@ -21,9 +21,9 @@ export type AddressPickOutcome =
 export type AddressPickUi = { kind: 'picking' } | { kind: 'none' } | { kind: 'failed'; reason: string }
 
 /** The request for a Session's candidates: the title and Company when known,
- *  and the start of the Job posting text. */
+ *  the start of the Job posting text, and the Session's id (spec #120). */
 export function addressPickParams(
-  s: { applyCandidates: ApplyAddressCandidate[]; company: string; jobText: string }, title: string,
+  s: { id?: string; applyCandidates: ApplyAddressCandidate[]; company: string; jobText: string }, title: string,
 ): ApplyAddressPickParams {
   const company = s.company.trim()
   return {
@@ -31,6 +31,7 @@ export function addressPickParams(
     title: title.trim() === '' ? null : title.trim(),
     company: company === '' ? null : company,
     jobText: s.jobText.slice(0, APPLY_PICK_JOB_TEXT_MAX),
+    ...(s.id === undefined ? {} : { sessionId: s.id }),
   }
 }
 

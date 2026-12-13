@@ -324,6 +324,61 @@ describe('openDb migrations', () => {
     db.close()
   })
 
+  it('opens a database from before the AI call log with its rows kept, no AI call in it, and the new table takes one', () => {
+    const path = tempDbPath()
+    // The shape the Native host left before ticket #133: every migration up
+    // to the Model assignments, with rows in it.
+    const before = openDb(path, MIGRATIONS.slice(0, 11))
+    expect(version(before)).toBe(11)
+    setProfile(before, { email: 'ada@example.com', firstName: 'Ada' })
+    markApplied(before, { url: 'https://jobs.example.com/7', company: 'Acme', jobTitle: 'Analyst', channel: 'form', proseAnswers: [] })
+    before.prepare(
+      `INSERT INTO sessions (id, started_at, url, canonical_url, title, company, ats, channel)
+       VALUES ('s-1', '2026-12-01T09:30:00.000Z', 'https://jobs.example.com/7', 'jobs.example.com/7', 'Analyst', 'Acme', 'generic', 'form')`,
+    ).run()
+    before.prepare(
+      `INSERT INTO providers (kind, name, binary_path, config_home, auth, created_at)
+       VALUES ('claude', 'Claude Code', '/usr/local/bin/claude', '', 'signIn', '2026-12-12T09:00:00.000Z')`,
+    ).run()
+    before.prepare(
+      `INSERT INTO model_assignments (task, provider_id, model, effort, assigned_at)
+       VALUES ('generate', 1, 'claude-opus-5-5', 'high', '2026-12-12T10:00:00.000Z')`,
+    ).run()
+    const tables = ['profile', 'applied_jobs', 'sessions', 'providers', 'model_assignments', 'request_log']
+    const rowsBefore = tables.map((t) => before.prepare(`SELECT * FROM ${t} ORDER BY rowid`).all())
+    before.close()
+
+    const db = openDb(path)
+    expect(version(db)).toBe(MIGRATIONS.length)
+    expect(version(db)).toBeGreaterThan(11)
+    expect(tables.map((t) => db.prepare(`SELECT * FROM ${t} ORDER BY rowid`).all())).toEqual(rowsBefore)
+    expect(db.prepare('SELECT COUNT(*) AS n FROM ai_calls').get()).toEqual({ n: 0 })
+    db.prepare(
+      `INSERT INTO ai_calls (at, session_id, task, provider_id, provider_name, provider_kind, model, effort,
+                             input_tokens, cached_tokens, output_tokens, duration_ms, ok, error_kind)
+       VALUES ('2026-12-12T10:05:00.000Z', 's-1', 'generate', 1, 'Claude Code', 'claude', 'claude-opus-5-5', 'high',
+               1200, 300, 450, 15000, 1, NULL)`,
+    ).run()
+    expect(db.prepare('SELECT session_id AS sessionId, task, provider_name AS providerName, input_tokens AS input, ok FROM ai_calls').all())
+      .toEqual([{ sessionId: 's-1', task: 'generate', providerName: 'Claude Code', input: 1200, ok: 1 }])
+    db.close()
+  })
+
+  it('refuses an AI call row whose success and error kind disagree, or whose Session does not exist', () => {
+    const db = openDb(':memory:')
+    const insert = (patch: Record<string, unknown>): unknown => db.prepare(
+      `INSERT INTO ai_calls (at, session_id, task, provider_id, provider_name, provider_kind, model, effort,
+                             input_tokens, cached_tokens, output_tokens, duration_ms, ok, error_kind)
+       VALUES ('2026-12-12T10:05:00.000Z', @sessionId, 'mapping', 1, 'Codex', 'codex', 'gpt-6.2-sol', NULL,
+               NULL, NULL, NULL, 900, @ok, @errorKind)`,
+    ).run({ sessionId: null, ok: 1, errorKind: null, ...patch })
+    expect(() => insert({ ok: 1, errorKind: 'timeout' })).toThrow(/CHECK/)
+    expect(() => insert({ ok: 0, errorKind: null })).toThrow(/CHECK/)
+    expect(() => insert({ sessionId: 'no-such-session' })).toThrow(/FOREIGN KEY/)
+    expect(() => insert({ ok: 0, errorKind: 'rate_limit' })).not.toThrow()
+    db.close()
+  })
+
   it('keeps one Model assignment per Task, refuses an empty model and an assignment to a Provider that does not exist, and keeps an assigned Provider from being deleted', () => {
     const db = openDb(':memory:')
     db.prepare(

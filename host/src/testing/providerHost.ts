@@ -9,6 +9,7 @@ import { createAiCaller, type SleepFn } from '../ai/aiCaller.js'
 import type { ProviderSpec } from '../ai/driver.js'
 import { createProviderPool } from '../ai/providerPool.js'
 import type { HostConfig } from '../config.js'
+import { createAiCallLog } from '../db/aiCalls.js'
 import { addProvider } from '../db/providers.js'
 import { handleRaw, type HandlerDeps } from '../handlers.js'
 import { createProviderRouter } from '../providerDefaults.js'
@@ -44,7 +45,7 @@ export function providerHost(db: Database.Database, opts: ProviderHostOptions = 
   const pool = createProviderPool({ claude: factory, codex: factory })
   const deps: HandlerDeps = {
     db,
-    ai: createAiCaller({ route: createProviderRouter(db, pool), sleep: opts.sleep ?? (async () => {}) }),
+    ai: createAiCaller({ route: createProviderRouter(db, pool), log: createAiCallLog(db), sleep: opts.sleep ?? (async () => {}) }),
     pool,
     config: { claudePath: '/opt/tools/bin/claude', codexPath: '/opt/tools/bin/codex', projectsPaths: [] } as unknown as HostConfig,
     selfCheckFn: async () => { throw new Error('not used') },

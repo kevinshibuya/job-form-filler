@@ -215,6 +215,10 @@ export async function draftApplicationEmail(
     const checked = await reviewDraft(ai, 'applicationEmailCheck', checkInput, drafted)
     prose = sanitizeDraft(checked.draft)
     claims = claimsInDraft(prose, checked.unsupported)
+    // The check flagged something when a sentence it found unsupported is in
+    // the prose the user sees (ticket #133). A link or an address flagged by
+    // this code below is not the check's finding.
+    if (claims.length > 0) checked.markFlagged()
   } catch (e) {
     // The reply says why the check did not run, and on which Provider (ticket #129).
     checkFailure = describeFailure(e, 'applicationEmailCheck')

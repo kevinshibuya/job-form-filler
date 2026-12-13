@@ -8,7 +8,13 @@ const TRUSTED = 'The trusted blocks are CANDIDATE FACTS, CANDIDATE CV, PROJECT N
 
 /** What the Draft check returns: the checked Draft and the sentences it flagged
  *  as stating something about the user the stored material does not support. */
-export interface CheckedDraft { draft: string; unsupported: string[] }
+export interface CheckedDraft {
+  draft: string
+  unsupported: string[]
+  /** Marks the check's AI call as having flagged something the reply the
+   *  user saw carries (ticket #133). */
+  markFlagged(): void
+}
 
 /** What the Draft check reads: the writer's context, and the Field's label
  *  when the Draft answers a form question. A check with no label (the
@@ -65,7 +71,7 @@ export function buildReviewPrompt(input: ReviewInput, claudeDraft: string): stri
 export async function reviewDraft(
   ai: AiCaller, task: 'reviewDraft' | 'applicationEmailCheck', input: ReviewInput, claudeDraft: string, ctx: AiCallContext = {},
 ): Promise<CheckedDraft> {
-  const { value: out } = await ai.call(task, buildReviewPrompt(input, claudeDraft), ctx)
+  const { value: out, markFlagged } = await ai.call(task, buildReviewPrompt(input, claudeDraft), ctx)
   // A null list flags nothing, as an empty one does.
-  return { draft: out.draft, unsupported: out.unsupported ?? [] }
+  return { draft: out.draft, unsupported: out.unsupported ?? [], markFlagged }
 }

@@ -38,6 +38,8 @@ export interface FakeReply extends FakeExtras {
 export interface FakeFailure extends FakeExtras {
   error: HostErrorKind
   message?: string
+  /** How long the failed attempt took. Absent: the time the call took. */
+  durationMs?: number
 }
 
 export type FakeOutcome = FakeReply | FakeFailure

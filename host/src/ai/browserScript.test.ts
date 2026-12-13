@@ -69,7 +69,7 @@ describe('the browser tests\' fake Provider script', () => {
     expect(await runFactsExtract(ai, 'Ada Lovelace, engineer.')).toEqual({})
     const out = await runGeneration(ai, generationInput)
     expect(out.draft).toBe(BROWSER_DRAFT)
-    expect(await reviewDraft(ai, 'reviewDraft', generationInput, out.draft)).toEqual({ draft: BROWSER_DRAFT, unsupported: [] })
+    expect(await reviewDraft(ai, 'reviewDraft', generationInput, out.draft)).toMatchObject({ draft: BROWSER_DRAFT, unsupported: [] })
   })
 
   it('a normal run writes an Application email whose check passes, with a subject only when the page gives none', async () => {

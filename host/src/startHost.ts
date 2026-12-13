@@ -1,6 +1,7 @@
 import type Database from 'better-sqlite3'
 import type { HostResponse } from '@jff/shared'
 import { createAiCaller, type SleepFn } from './ai/aiCaller.js'
+import { createAiCallLog } from './db/aiCalls.js'
 import type { DriverRegistry, ProviderKind } from './ai/driver.js'
 import { createProviderPool } from './ai/providerPool.js'
 import type { HostConfig } from './config.js'
@@ -54,7 +55,13 @@ export function startHost(deps: HostDeps): void {
 
   const handlerDeps: HandlerDeps = {
     db, config,
-    ai: createAiCaller({ route: createProviderRouter(db, pool), ...(deps.sleep === undefined ? {} : { sleep: deps.sleep }) }),
+    ai: createAiCaller({
+      route: createProviderRouter(db, pool),
+      // A refused database is read only: nothing is logged to it, as no
+      // request but the Self-check reaches it.
+      ...(refusal === undefined ? { log: createAiCallLog(db) } : {}),
+      ...(deps.sleep === undefined ? {} : { sleep: deps.sleep }),
+    }),
     pool,
     mail: createMailRequests(deps.mail),
     ...(refusal === undefined ? {} : { dbRefusal: refusal }),

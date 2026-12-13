@@ -209,6 +209,41 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX model_assignments_by_provider ON model_assignments (provider_id);
     `),
   },
+  {
+    version: 12,
+    name: 'AI call log',
+    // One row per AI call (ticket #133): each attempt that reached a
+    // Provider. The Provider's name and kind are copied as they were, so the
+    // history survives a rename or a removal; its id has no foreign key for
+    // the same reason. A null count is one the runtime did not report. No
+    // prompt and no reply text is kept. `regeneration` is set on a writer's
+    // call and `flagged` on a check's that succeeded; both are null on every
+    // other Task. Indexed by time and by Session.
+    up: (db) => db.exec(`
+      CREATE TABLE ai_calls (
+        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+        at            TEXT NOT NULL,
+        session_id    TEXT REFERENCES sessions(id),
+        task          TEXT NOT NULL,
+        provider_id   INTEGER NOT NULL,
+        provider_name TEXT NOT NULL,
+        provider_kind TEXT NOT NULL CHECK (provider_kind IN ('claude', 'codex')),
+        model         TEXT NOT NULL,
+        effort        TEXT,
+        input_tokens  INTEGER,
+        cached_tokens INTEGER,
+        output_tokens INTEGER,
+        duration_ms   INTEGER NOT NULL,
+        ok            INTEGER NOT NULL CHECK (ok IN (0, 1)),
+        error_kind    TEXT,
+        regeneration  INTEGER CHECK (regeneration IN (0, 1)),
+        flagged       INTEGER CHECK (flagged IN (0, 1)),
+        CHECK ((ok = 1) = (error_kind IS NULL))
+      );
+      CREATE INDEX ai_calls_by_time ON ai_calls (at);
+      CREATE INDEX ai_calls_by_session ON ai_calls (session_id, at);
+    `),
+  },
 ]
 
 /** The file carries a schema version this Native host does not know: a newer

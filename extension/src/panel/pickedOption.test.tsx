@@ -48,7 +48,7 @@ describe('a country Value whose Fill missed on a Country dropdown', () => {
   it('is handed to the pick with the label, the country as the stored Value and the Options the Fill read', async () => {
     await mountScanned()
     await waitFor(() => { expect(host.picks).toHaveLength(1) })
-    expect(host.picks[0]).toEqual({ label: COUNTRY, value: 'France', options: ['French Republic', 'Kingdom of Spain', 'Italian Republic'] })
+    expect(host.picks[0]).toEqual({ label: COUNTRY, value: 'France', options: ['French Republic', 'Kingdom of Spain', 'Italian Republic'], sessionId: expect.any(String) })
   })
 
   it('a pick makes the row Proposed with the Option, shows the Value it stands for, and fills nothing', async () => {
@@ -137,7 +137,7 @@ describe('a Saved answer whose Fill missed on a Yes/No dropdown', () => {
     host.pick = () => ({ position: 0 })
     await mountScanned()
     await waitFor(() => { expect(tierOf(RELOCATE)).toBe('proposed') })
-    expect(host.picks[0]).toEqual({ label: RELOCATE, value: PROSE, options: ['Yes', 'No'] })
+    expect(host.picks[0]).toEqual({ label: RELOCATE, value: PROSE, options: ['Yes', 'No'], sessionId: expect.any(String) })
     expect(pickerOf(RELOCATE)?.value).toBe('Yes')
     expect(standsForOf(RELOCATE)).toContain(PROSE)
     expect(host.page[0]).toBeUndefined()
@@ -195,7 +195,7 @@ describe('an Accept that misses', () => {
 
     fireEvent.click(within(row(RELOCATE)).getByRole('button', { name: 'Accept' }))
     await waitFor(() => { expect(host.picks).toHaveLength(1) })
-    expect(host.picks[0]).toEqual({ label: RELOCATE, value: 'Yes', options: ['Yes, I would relocate', 'No, I would not'] })
+    expect(host.picks[0]).toEqual({ label: RELOCATE, value: 'Yes', options: ['Yes, I would relocate', 'No, I would not'], sessionId: expect.any(String) })
     await waitFor(() => { expect(pickerOf(RELOCATE)?.value).toBe('Yes, I would relocate') })
     expect(tierOf(RELOCATE)).toBe('proposed')
     expect(standsForOf(RELOCATE)).toContain('Yes')
@@ -237,7 +237,7 @@ describe('a manual Fill that misses on the row\'s own stored Value', () => {
     await mountScanned()
     await fillAgain()
     await waitFor(() => { expect(host.picks).toHaveLength(1) })
-    expect(host.picks[0]).toEqual({ label: SPONSOR, value: 'Yes', options: WORDED })
+    expect(host.picks[0]).toEqual({ label: SPONSOR, value: 'Yes', options: WORDED, sessionId: expect.any(String) })
     await waitFor(() => { expect(tierOf(SPONSOR)).toBe('proposed') })
     expect(standsForOf(SPONSOR)).toContain('Yes')
     expect(host.page[0]).toBeUndefined()

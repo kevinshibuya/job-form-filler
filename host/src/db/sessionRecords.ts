@@ -35,6 +35,13 @@ function insertBare(db: Database.Database, p: SessionRecordParams, now: string):
   ).run(p.id, p.startedAt ?? now, url, url === null ? null : canonicalUrl(url), p.title ?? null, p.company ?? null, p.ats ?? null, p.channel ?? 'form')
 }
 
+/** A bare record, started now, for an id the Native host has not seen
+ *  (ticket #133): an AI call can arrive before the Session's record does. A
+ *  later record request fills it in. */
+export function ensureSession(db: Database.Database, id: string): void {
+  if (getSessionRecord(db, id) === null) insertBare(db, { id }, new Date().toISOString())
+}
+
 /**
  * The upsert by id. A field the request does not carry keeps its stored
  * value; one it carries as null clears it. Once the Session has ended, only
