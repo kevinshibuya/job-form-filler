@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { CityPartsSchema, EnumFieldSchema, FieldClassSchema, FieldHandleSchema, PhonePartsSchema, ResolutionSchema } from './field.js'
+import { BasisItemSchema, CityPartsSchema, EnumFieldSchema, FieldClassSchema, FieldHandleSchema, PhonePartsSchema, ResolutionSchema } from './field.js'
 import { FIELD_KEYS } from './keys.js'
 import { CaptureSaveParamsSchema } from './capture.js'
 
@@ -90,26 +90,6 @@ export const FactPickParamsSchema = z.object({
   cvText: z.string().optional(),
 }).strict()
 export type FactPickParams = z.infer<typeof FactPickParamsSchema>
-
-/** The free-text sources a passage is quoted from. */
-export const PASSAGE_SOURCES = ['resume', 'about_me', 'project_notes'] as const
-
-/**
- * One thing a Fact pick rests on. A passage was checked by the Native host
- * against the source it names, as that source was sent. An entry's Value, and
- * a Saved answer's question and answer, come from the host's store, never from
- * the model; a Profile or Answer bank entry carries its Known key, and the
- * Side panel shows the label the Profile editor shows for it.
- */
-export const BasisItemSchema = z.discriminatedUnion('source', [
-  z.object({ source: z.literal('resume'), passage: z.string() }),
-  z.object({ source: z.literal('about_me'), passage: z.string() }),
-  z.object({ source: z.literal('project_notes'), passage: z.string() }),
-  z.object({ source: z.literal('profile'), key: z.string(), value: z.string() }),
-  z.object({ source: z.literal('answer_bank'), key: z.string(), value: z.string() }),
-  z.object({ source: z.literal('saved_answer'), question: z.string(), answer: z.string() }),
-])
-export type BasisItem = z.infer<typeof BasisItemSchema>
 
 /**
  * The reply to `fact.pick`. `picked` holds positions (from 0) among the

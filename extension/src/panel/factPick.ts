@@ -1,0 +1,132 @@
+import {
+  ACCOMMODATION_REASON, FACT_PICK_MAX_OPTIONS, FactPickResultSchema, asksAboutAccommodation,
+  type BasisItem, type FieldHandle, type HostErrorKind, type Resolution, type WidgetKind,
+} from '@jff/shared'
+import { refOf, type Row } from './group'
+import type { HostPort } from './port'
+
+/**
+ * The Fact pick on a row (spec #146, ADR 0015). Every outcome is kept on the
+ * row's Resolution under one of these reasons, so it survives a reload of the
+ * Side panel and goes with the rows when a new Scan replaces them.
+ */
+/** A proposed pick: the row is Proposed and carries its Basis. */
+export const FACT_PICK = 'fact-pick'
+/** No Option is supported; the gap, when the model named one, is the Resolution's `missing`. */
+export const FACT_PICK_NONE = 'fact-pick-none'
+/** The model picked, but no pick survived the Native host's Basis check. */
+export const FACT_PICK_UNCHECKED = 'fact-pick-unchecked'
+/** The request failed. */
+export const FACT_PICK_FAILED = 'fact-pick-failed'
+/** More Options than a prompt holds: no request was made. */
+export const FACT_PICK_TOO_MANY = 'fact-pick-too-many'
+
+/** The Controls that take one Option. A checkbox group takes a set, and a lone checkbox is a Consent checkbox. */
+const SINGLE_CHOICE: ReadonlySet<WidgetKind> = new Set(['select', 'combobox', 'radiogroup', 'choice'])
+
+/**
+ * Whether a row offers "Pick with AI": a Needs input single-choice Control
+ * whose Options are known, whose Field no Known key, no Saved answer and no
+ * identified stored Value answers, with a question to read, and not a
+ * question about accommodation needs by its wording (the rule Generation's
+ * offer reads). Whether the row belongs to this tab's form is the caller's.
+ */
+export function offersFactPick(row: Pick<Row, 'field' | 'resolution'>): boolean {
+  const { field, resolution } = row
+  return resolution.tier === 'needs_input'
+    && SINGLE_CHOICE.has(field.kind)
+    && field.options.length > 0
+    && resolution.key === null
+    && resolution.answerId === null
+    && resolution.source !== 'saved_answer' && resolution.source !== 'llm_reuse'
+    && resolution.identifiedValue === undefined
+    && (field.label ?? '').trim() !== ''
+    && resolution.reason !== ACCOMMODATION_REASON
+    && !asksAboutAccommodation(field.label)
+}
+
+/** What one click asks, and the row it is for as the click found it. */
+export interface FactPickRequest {
+  handle: FieldHandle
+  label: string
+  description?: string
+  options: string[]
+  cvText?: string
+  /** The row's edit when the click was made: a pick lands only while it is unchanged. */
+  editAtClick: string | undefined
+}
+
+export type FactPickOutcome =
+  | { kind: 'picked'; picks: { option: string; items: BasisItem[] }[] }
+  | { kind: 'none'; missing?: string }
+  | { kind: 'unchecked' }
+  | { kind: 'failed'; error?: { kind: HostErrorKind; message: string } }
+  | { kind: 'too_many' }
+
+/**
+ * Ask the Native host for the pick. Never throws: a lost or malformed reply is
+ * a failed pick, and only a host error carries the error the banner shows.
+ * Positions become wordings from the Options the request sent.
+ */
+export async function requestFactPick(port: HostPort | null | undefined, req: FactPickRequest): Promise<FactPickOutcome> {
+  if (req.options.length > FACT_PICK_MAX_OPTIONS) return { kind: 'too_many' }
+  if (port === null || port === undefined) return { kind: 'failed' }
+  try {
+    const r = await port.request('fact.pick', {
+      label: req.label,
+      ...(req.description === undefined ? {} : { description: req.description }),
+      options: req.options,
+      multiple: false,
+      ...(req.cvText === undefined ? {} : { cvText: req.cvText }),
+    })
+    if (!r.ok) return { kind: 'failed', error: r.error }
+    const parsed = FactPickResultSchema.safeParse(r.result)
+    if (!parsed.success) return { kind: 'failed' }
+    const result = parsed.data
+    if (result.outcome === 'none') return result.missing === undefined || result.missing.trim() === '' ? { kind: 'none' } : { kind: 'none', missing: result.missing }
+    if (result.outcome === 'unchecked') return { kind: 'unchecked' }
+    const picks = result.picks.flatMap((p) => {
+      const option = req.options[p.position]
+      return option === undefined ? [] : [{ option, items: p.basis }]
+    })
+    // A single-choice Control takes one Option: anything else is no pick the panel can show.
+    return picks.length === 1 ? { kind: 'picked', picks } : { kind: 'failed' }
+  } catch {
+    return { kind: 'failed' }
+  }
+}
+
+/**
+ * A pick's outcome on the row it was asked for, under the Option pick's
+ * guards: same Scan, still Needs input, not filled, and the row's edit as the
+ * click found it. A pick makes the row Proposed with the Option's wording and
+ * its Basis; it replaces the edit the click was made over. Every other
+ * outcome leaves the row Needs input with its own reason.
+ */
+export function landFactPick<S extends { epoch: number; resolutions: Resolution[]; edits: Record<string, string>; filledRefs: string[] }>(
+  s: S, req: FactPickRequest, outcome: FactPickOutcome,
+): S {
+  if (s.epoch !== req.handle.epoch) return s
+  const ref = refOf(req.handle)
+  if (s.edits[ref] !== req.editAtClick || s.filledRefs.includes(ref)) return s
+  const at = s.resolutions.findIndex((r) => refOf(r.handle) === ref)
+  const current = s.resolutions[at]
+  if (current === undefined || current.tier !== 'needs_input') return s
+  const { basis: _basis, missing: _missing, ...rest } = current
+  const resolutions = [...s.resolutions]
+  if (outcome.kind === 'picked') {
+    resolutions[at] = { ...rest, tier: 'proposed', value: outcome.picks[0]!.option, reason: FACT_PICK, basis: outcome.picks }
+    const { [ref]: _edit, ...edits } = s.edits
+    return { ...s, resolutions, edits }
+  }
+  resolutions[at] = outcome.kind === 'none'
+    ? { ...rest, reason: FACT_PICK_NONE, ...(outcome.missing === undefined ? {} : { missing: outcome.missing }) }
+    : { ...rest, reason: outcome.kind === 'unchecked' ? FACT_PICK_UNCHECKED : outcome.kind === 'too_many' ? FACT_PICK_TOO_MANY : FACT_PICK_FAILED }
+  return { ...s, resolutions }
+}
+
+/** The Basis the row shows for its current Value: the picked Option's, while the Value is that Option. */
+export function basisShown(resolution: Resolution, value: string, same: (a: string, b: string) => boolean): BasisItem[] {
+  if (resolution.reason !== FACT_PICK) return []
+  return resolution.basis?.find((b) => same(b.option, value))?.items ?? []
+}

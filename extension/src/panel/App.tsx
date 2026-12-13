@@ -4,6 +4,7 @@ import { AboutMeSchema, AppliedTextsSchema, base64ByteLength, CapturedPageSchema
 import { BANNER_BASE, BANNER_BAD, SelfCheckBanner } from './Banner'
 import { FieldRow, WaitingRow } from './FieldRow'
 import { offersGeneration } from './generationOffer'
+import { landFactPick, offersFactPick, requestFactPick, type FactPickOutcome, type FactPickRequest } from './factPick'
 import { buildRows, refOf, type Row } from './group'
 import { captureFrame, captureRequest, heldValues } from './capture'
 import { createHostPort, ERROR_COPY, hostErrorText, type HostPort } from './port'
@@ -368,6 +369,8 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
   // B3: one entry per in-flight generate — concurrent row generates are
   // independent host requests, and completing one must not touch the others.
   const [generatingRefs, setGeneratingRefs] = useState<ReadonlySet<string>>(new Set())
+  // One entry per row whose Fact pick request is in flight (spec #146).
+  const [factPickingRefs, setFactPickingRefs] = useState<ReadonlySet<string>>(new Set())
   const [generateAll, setGenerateAll] = useState<{ done: number; total: number } | null>(null)
   const [addressPick, setAddressPick] = useState<AddressPickUi | null>(null)
   const [emailDraftUi, setEmailDraftUi] = useState<EmailDraftUi | null>(null)
@@ -1468,6 +1471,22 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
     }
   }
 
+  /** A Fact pick's outcome onto its row, and the status line's counts with it. */
+  const landFactPickOn = async (sc: { target: number; gen: number }, req: FactPickRequest, outcome: FactPickOutcome): Promise<void> => {
+    const recounted: { outcome: ScanUiState | null } = { outcome: null }
+    await applyToSession(sc.target, sc.gen, (s) => {
+      const next = landFactPick(s, req, outcome)
+      if (next === s || s.lastOutcome === null) return next
+      recounted.outcome = withRowCounts(s.lastOutcome, next.resolutions)
+      return { ...next, lastOutcome: recounted.outcome }
+    })
+    const shown = recounted.outcome
+    if (shown !== null && inScope(sc)) {
+      lastOutcomeRef.current = shown
+      setScanStatus((st) => (st !== null && st.kind === 'action_failed' ? st : shown))
+    }
+  }
+
   /** The Options a Fill read on a hit join the Field as well. */
   const readOn = (s: Session, row: Row, hit: Extract<PageFill, { ok: true }>): EnumField[] =>
     withReadOptions(s.fields, { filled: [{ handle: row.resolution.handle, options: hit.options }], failed: [] })
@@ -1665,6 +1684,39 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
   }
 
   const onGenerate = async (ref: string): Promise<void> => { await generateOne(ref) }
+
+  /**
+   * One Fact pick for one row (spec #146), on the user's click: the question,
+   * its help text, the Options the row knows and the Resume text go to the
+   * Native host, and the outcome lands on the row under the Option pick's
+   * guards. A list over the limit makes no request. A host error raises the
+   * banner a failed Draft raises.
+   */
+  const factPickOne = async (ref: string): Promise<void> => {
+    const row = main.find((r) => r.ref === ref && offersFactPick(r))  // foreign rows never pick
+    const sc = scopeNow()
+    if (row === undefined || sc === null || factPickingRefs.has(ref)) return
+    const description = row.field.description
+    const req: FactPickRequest = {
+      handle: row.resolution.handle,
+      label: row.field.label ?? '',
+      ...(description === undefined || description.trim() === '' ? {} : { description }),
+      options: row.field.options,
+      ...(cvText === null ? {} : { cvText }),
+      editAtClick: edits[ref],
+    }
+    setFactPickingRefs((s) => new Set(s).add(ref))
+    try {
+      const outcome = await requestFactPick(portRef.current, req)
+      if (!alive(sc)) return
+      if (outcome.kind === 'failed' && outcome.error !== undefined) setHostError(hostErrorText(outcome.error))
+      await landFactPickOn(sc, req, outcome)
+    } finally {
+      setFactPickingRefs((s) => { const next = new Set(s); next.delete(ref); return next })
+    }
+  }
+
+  const onFactPick = (ref: string): void => { void factPickOne(ref).catch(swallow) }
 
   /** B4 eligibility: needs-input, labelled, nothing drafted/edited yet, not
    *  currently generating. Foreign rows are structurally absent from `main`. */
@@ -2885,6 +2937,8 @@ export function App({ hostWaitMs = HOST_WAIT_MS, fetchLink = fetchFromPanel }: A
                           // The gap shows while the row's text is still the Draft it came with.
                           missing={gaps[row.ref] !== undefined && edits[row.ref] === gaps[row.ref]!.text ? gaps[row.ref]!.missing : undefined}
                           generating={generatingRefs.has(row.ref)}
+                          onFactPick={onFactPick}
+                          factPicking={factPickingRefs.has(row.ref)}
                           filled={filledRefs.includes(row.ref)}
                           acting={acting !== null && acting.ref === row.ref ? acting.action : null}
                           locked={acting !== null}
